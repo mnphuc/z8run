@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { convertN8nExport } from "./convert-n8n.mjs";
+
+if (!process.argv[2]) throw new Error("Usage: node scripts/smoke-n8n-migration.mjs /path/to/z8run");
+const listener = net.createServer().listen({ host: "127.0.0.1", port: 0 });
+await once(listener, "listening");
+const { port } = listener.address();
+await new Promise((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+
+const dir = await mkdtemp(join(tmpdir(), "z8run-migration-"));
+const base = `http://127.0.0.1:${port}`;
+const binary = resolve(process.argv[2]);
+const app = spawn(binary, ["serve", "--bind", "127.0.0.1", "--port", String(port)], {
+  cwd: dir,
+  env: { PATH: process.env.PATH, Z8_DATA_DIR: dir, Z8_NO_BROWSER: "1" },
+  stdio: "ignore",
+});
+const closed = once(app, "close");
+try {
+  await once(app, "spawn");
+  const fetchLocal = (path, init) => fetch(base + path, { signal: AbortSignal.timeout(5000), ...init });
+  let healthy = false;
+  for (let i = 0; i < 100 && app.exitCode === null; i++) {
+    try { if ((await fetchLocal("/api/v1/health")).ok) { healthy = true; break; } } catch {}
+    await sleep(100);
+  }
+  assert.ok(healthy, "Disposable z8run server did not start");
+
+  const post = (path, body, cookie) => fetchLocal(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+  const registered = await post("/auth/register", {
+    email: "migration@example.test", username: "migration", password: "Smoke-test-only-3!",
+  });
+  assert.ok(registered.ok, `Register returned ${registered.status}`);
+  const cookie = registered.headers.getSetCookie().find((value) => value.startsWith("z8_session="))?.split(";")[0];
+  assert.ok(cookie, "Registration did not return a session cookie");
+
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/n8n-webhook.json", import.meta.url), "utf8"));
+  const imported = await post("/api/v1/flows/import", convertN8nExport(fixture), cookie);
+  assert.ok(imported.ok, `Import returned ${imported.status}`);
+  const { id, status } = await imported.json();
+  assert.equal(status, "idle");
+  assert.match(id, /^[a-f\d-]{36}$/i);
+  const hookPath = `/hook/${id}/migration-check`;
+  const before = await post(hookPath, {});
+  assert.ok(!before.ok, "Import alone must not expose a webhook");
+  const started = await post(`/api/v1/flows/${id}/start`, {}, cookie);
+  assert.ok(started.ok, `Start returned ${started.status}`);
+  const response = await post(hookPath, { sample: true });
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { ok: true });
+  console.log("Converted, imported, started, and exercised a webhook in a disposable z8run server.");
+} finally {
+  if (app.exitCode === null) app.kill("SIGKILL");
+  try { await closed; } catch {}
+  await rm(dir, { recursive: true, force: true });
+}

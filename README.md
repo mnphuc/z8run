@@ -227,6 +227,23 @@ version support. The audit does not import, modify, or execute workflows, and
 does not print node parameters or credential contents. It is not a full
 workflow validator.
 
+#### Convert a static JSON webhook
+
+This initial converter handles **only** an unauthenticated Webhook connected
+directly to Respond to Webhook with a literal JSON object. Other configurations
+are rejected instead of silently dropped.
+
+```sh
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
+node --test scripts/*.test.mjs
+# Optional full smoke test against a built z8run CLI on a disposable loopback server:
+node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
+```
+
+Import the generated document in the z8run flow list and review it before
+starting the flow. The webhook will have a new URL. This converter does not
+activate a webhook, send requests, or copy credentials.
+
 ### Plugins
 
 Plugins are WebAssembly modules that become nodes in the editor, under

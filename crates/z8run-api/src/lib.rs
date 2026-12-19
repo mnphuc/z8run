@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod error;
+mod error_workflow;
 pub mod execution_recorder;
 pub mod hook_limits;
 pub mod rate_limit;

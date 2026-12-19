@@ -15,6 +15,13 @@ use crate::flow::{Flow, FlowStatus};
 use crate::message::FlowMessage;
 use crate::scheduler::ExecutionPlan;
 
+/// Pre-authorized handler selected by the caller for this one execution.
+#[derive(Debug, Clone, Copy)]
+pub struct FailureHandlerRef {
+    pub owner_id: Uuid,
+    pub target_id: Uuid,
+}
+
 /// Event emitted by the engine during execution.
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
@@ -23,6 +30,7 @@ pub enum EngineEvent {
         flow_id: Uuid,
         trace_id: Uuid,
         has_trigger_payload: bool,
+        failure_handler: Option<FailureHandlerRef>,
     },
     /// A node started processing.
     NodeStarted { flow_id: Uuid, node_id: Uuid },
@@ -431,12 +439,32 @@ impl FlowEngine {
         flow: Flow,
         trigger_msg: Option<FlowMessage>,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, trigger_msg, false).await
+        self.execute_inner(flow, trigger_msg, false, None).await
     }
 
     /// Starts a fresh run only if the flow has no active execution.
     pub async fn execute_if_idle(&self, flow: Flow) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true).await
+        self.execute_inner(flow, None, true, None).await
+    }
+
+    /// Starts a webhook execution with the handler selected from its published snapshot.
+    pub async fn execute_webhook(
+        &self,
+        flow: Flow,
+        trigger: FlowMessage,
+        failure_handler: Option<FailureHandlerRef>,
+    ) -> Z8Result<Uuid> {
+        self.execute_inner(flow, Some(trigger), false, failure_handler)
+            .await
+    }
+
+    /// Starts a handler execution without any downstream failure handler.
+    pub async fn execute_handler_if_idle(
+        &self,
+        flow: Flow,
+        trigger: FlowMessage,
+    ) -> Z8Result<Uuid> {
+        self.execute_inner(flow, Some(trigger), true, None).await
     }
 
     async fn execute_inner(
@@ -444,6 +472,7 @@ impl FlowEngine {
         flow: Flow,
         trigger_msg: Option<FlowMessage>,
         require_idle: bool,
+        failure_handler: Option<FailureHandlerRef>,
     ) -> Z8Result<Uuid> {
         let trace_id = trigger_msg
             .as_ref()
@@ -490,6 +519,7 @@ impl FlowEngine {
             flow_id,
             trace_id,
             has_trigger_payload: trigger_msg.is_some(),
+            failure_handler,
         });
 
         let engine = self.clone_refs();

@@ -322,6 +322,21 @@ retrying. It rejects successful, stopped, legacy and externally triggered
 runs, current webhook/scheduled flows, and retries while the flow is active.
 
 
+### Error workflow for webhook executions
+
+Set `accepts_flow_errors: true` using `PUT /api/v1/flows/{id}` on the handler.
+It must have one root node and no webhook, timer, or MQTT triggers. On a source
+workflow owned by the same account, set `error_handler_id` to that handler ID
+and publish the source using its start endpoint. Use `null` and republish to
+clear the association. Disabling a handler stops future dispatch immediately.
+
+Only recorded failures from a published webhook execution dispatch a handler.
+Manual runs, timeouts/cancellations, errors before execution starts, and
+failure-handler runs do not dispatch. The handler runs its current saved graph
+and receives only event and code plus source flow, execution and trace IDs, not
+request headers, body, raw errors or secrets. Dispatch is best-effort and
+in-process, not a durable queue: a busy or unavailable handler is skipped.
+
 ### WebSocket
 
 Connect to `ws://localhost:7700/ws/engine` to receive execution events as JSON messages (`flow_started`, `node_completed`, `flow_stopped`, ...). The connection is authenticated with the session cookie, and each user only receives events for their own flows.

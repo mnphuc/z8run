@@ -11,7 +11,7 @@ use z8run_storage::repository::{ExecutionRepository, FlowRepository, UserReposit
 /// Global application state, shared between handlers.
 pub struct AppState {
     /// Flow engine.
-    pub engine: FlowEngine,
+    pub engine: Arc<FlowEngine>,
     /// Storage backend (SQLite or PostgreSQL).
     pub storage: Arc<dyn FlowRepository>,
     /// User storage backend for authentication.
@@ -45,13 +45,21 @@ impl AppState {
         // Initialize the global responder map so http-out nodes can access it
         http_out::init_webhook_responders(Arc::clone(&responders));
 
-        let engine = FlowEngine::new();
+        let engine = Arc::new(FlowEngine::new());
 
         // Persist execution history: a background task subscribes to engine
         // events and records each run's start/completion (FUNC-008). It covers
         // every trigger source (API and hooks) since all execution flows
         // through the same event stream.
-        crate::execution_recorder::spawn(engine.subscribe_events(), Arc::clone(&executions));
+        crate::execution_recorder::spawn(
+            engine.subscribe_events(),
+            Arc::clone(&executions),
+            crate::error_workflow::Dispatcher::new(
+                Arc::downgrade(&engine),
+                Arc::clone(&storage),
+                Arc::clone(&vault),
+            ),
+        );
 
         Self {
             engine,

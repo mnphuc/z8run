@@ -343,6 +343,53 @@ async fn update_flow(
             .insert("viewport".to_string(), viewport.clone());
     }
 
+    if let Some(value) = payload.get(crate::error_workflow::ENABLED_KEY) {
+        let enabled = value
+            .as_bool()
+            .ok_or_else(|| ApiError::bad_request("accepts_flow_errors must be a boolean"))?;
+        flow.metadata.positions.insert(
+            crate::error_workflow::ENABLED_KEY.to_string(),
+            enabled.into(),
+        );
+    }
+    if crate::error_workflow::opted_in(&flow) && !crate::error_workflow::eligible(&flow) {
+        return Err(ApiError::bad_request(
+            "An error workflow must have one entry node and no external triggers",
+        ));
+    }
+    if let Some(value) = payload.get(crate::error_workflow::TARGET_KEY) {
+        if value.is_null() {
+            flow.metadata
+                .positions
+                .remove(crate::error_workflow::TARGET_KEY);
+        } else {
+            let target_id: Uuid = value
+                .as_str()
+                .and_then(|id| id.parse().ok())
+                .ok_or_else(|| ApiError::bad_request("error_handler_id must be a UUID or null"))?;
+            if target_id == id {
+                return Err(ApiError::bad_request(
+                    "A workflow cannot handle its own errors",
+                ));
+            }
+            let target = state
+                .storage
+                .get_flow_for_user(target_id, claims.sub)
+                .await?;
+            if !crate::error_workflow::opted_in(&target)
+                || !crate::error_workflow::eligible(&target)
+            {
+                return Err(ApiError::bad_request(
+                    "Target is not enabled as an error workflow",
+                ));
+            }
+            flow.metadata.positions.insert(
+                crate::error_workflow::TARGET_KEY.to_string(),
+                target_id.to_string().into(),
+            );
+        }
+    }
+
     // Update timestamp
     flow.updated_at = chrono::Utc::now();
 
@@ -409,6 +456,8 @@ async fn get_flow(
         "version": flow.version,
         "status": flow.status.to_string(),
         "deployed": deployed,
+        "error_handler_id": crate::error_workflow::target(&flow),
+        "accepts_flow_errors": crate::error_workflow::opted_in(&flow),
         "nodes": flow.nodes,
         "edges": flow.edges,
         "canvas_nodes": canvas_nodes,
@@ -518,6 +567,10 @@ async fn start_flow(
 
 /// Canvas node types that expose an HTTP hook entry point.
 const HOOK_NODE_TYPES: [&str; 3] = ["http-in", "webhook", "webhook-trigger"];
+
+pub(crate) fn is_external_trigger(kind: &str) -> bool {
+    HOOK_NODE_TYPES.contains(&kind) || matches!(kind, "timer" | "cron-trigger" | "mqtt")
+}
 
 /// Normalizes a configured hook path to the sub-path form used for matching:
 /// empty or `"/"` becomes `"/"`, otherwise a single leading slash is ensured
@@ -644,7 +697,7 @@ async fn resolve_vault_refs(
 
 /// Converts the frontend canvas state (stored in metadata) into
 /// an executable core Flow with proper Nodes and Edges.
-async fn canvas_to_flow(
+pub(crate) async fn canvas_to_flow(
     stored: &Flow,
     user_id: Uuid,
     vault: &dyn CredentialVault,
@@ -1320,7 +1373,16 @@ async fn hook_handler(
     // Execute the flow with the trigger message
     match state
         .engine
-        .execute_with_trigger(exec_flow, Some(trigger_msg))
+        .execute_webhook(
+            exec_flow,
+            trigger_msg,
+            crate::error_workflow::target(&snapshot).map(|target_id| {
+                z8run_core::engine::FailureHandlerRef {
+                    owner_id,
+                    target_id,
+                }
+            }),
+        )
         .await
     {
         Ok(_) => {}

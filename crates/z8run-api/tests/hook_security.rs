@@ -375,12 +375,205 @@ async fn check_failed_run_retry(app: &Router, state: &AppState, alice: &str, bob
     );
 }
 
+async fn configure_errors(app: &Router, token: &str, flow: &str, config: Value) -> StatusCode {
+    send(
+        app,
+        "PUT",
+        &format!("/api/v1/flows/{flow}"),
+        Some(token),
+        Some(config),
+    )
+    .await
+    .0
+}
+
+async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    use z8run_core::engine::EngineEvent;
+
+    let debug = || json!({"id":"debug", "data":{"type":"debug"}});
+    let bad = || json!({"id":"bad", "data":{"type":"bad-test-error-node"}});
+    let sink = create_flow(app, alice, vec![debug()], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &sink, json!({"accepts_flow_errors":true})).await,
+        StatusCode::OK
+    );
+    let foreign = create_flow(app, bob, vec![debug()], vec![]).await;
+    assert_eq!(
+        configure_errors(app, bob, &foreign, json!({"accepts_flow_errors":true})).await,
+        StatusCode::OK
+    );
+    let source = create_flow(
+        app,
+        alice,
+        vec![trigger("in", "/errors", json!({})), bad()],
+        vec![edge("in", "bad")],
+    )
+    .await;
+    assert_eq!(
+        configure_errors(app, alice, &source, json!({"error_handler_id":foreign})).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        configure_errors(app, alice, &source, json!({"error_handler_id":source})).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        configure_errors(app, alice, &source, json!({"error_handler_id":sink})).await,
+        StatusCode::OK
+    );
+    assert_eq!(deploy(app, alice, &source).await.0, StatusCode::OK);
+
+    // A manual failure with an otherwise valid link must not run the sink.
+    let manual = create_flow(app, alice, vec![bad()], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &manual, json!({"error_handler_id":sink})).await,
+        StatusCode::OK
+    );
+    let original = deploy(app, alice, &manual).await.1;
+    assert_eq!(
+        await_execution(app, alice, &manual, &original["trace_id"]).await["status"],
+        "error"
+    );
+    let sink_id = uuid::Uuid::parse_str(&sink).unwrap();
+    assert!(state
+        .executions
+        .get_history(sink_id, 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Edit the source link without republishing. The deployed webhook retains the old link.
+    assert_eq!(
+        configure_errors(app, alice, &source, json!({"error_handler_id":null})).await,
+        StatusCode::OK
+    );
+    let mut events = state.engine.subscribe_events();
+    let (status, _) = send(
+        app,
+        "POST",
+        &format!("/hook/{source}/errors"),
+        None,
+        Some(json!({"secret":"never-pass-this"})),
+    )
+    .await;
+    assert!(status.is_server_error());
+    let received = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if let EngineEvent::NodeCompleted {
+                flow_id,
+                output_preview,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                if flow_id == sink_id {
+                    break output_preview.expect("handler output");
+                }
+            }
+        }
+    })
+    .await
+    .expect("webhook error did not dispatch the opted-in handler");
+    assert_eq!(received["event"], "workflow_failed");
+    assert_eq!(received["code"], "execution_failed");
+    assert_eq!(received["flow_id"], source);
+    assert_eq!(received.as_object().unwrap().len(), 5);
+    let source_rows = state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&source).unwrap(), 50)
+        .await
+        .unwrap();
+    assert_eq!(source_rows[0].status, "error");
+    assert_eq!(received["execution_id"], source_rows[0].id.to_string());
+    assert_eq!(received["trace_id"], source_rows[0].trace_id.to_string());
+    assert_eq!(
+        state
+            .executions
+            .get_history(sink_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let success = create_flow(
+        app,
+        alice,
+        vec![trigger("in", "/ok", json!({})), http_out("out", 201)],
+        vec![edge("in", "out")],
+    )
+    .await;
+    assert_eq!(
+        configure_errors(app, alice, &success, json!({"error_handler_id":sink})).await,
+        StatusCode::OK
+    );
+    assert_eq!(deploy(app, alice, &success).await.0, StatusCode::OK);
+    assert_eq!(hook(app, &success, "/ok", None).await, StatusCode::CREATED);
+    assert_eq!(
+        state
+            .executions
+            .get_history(sink_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Failure of a handler must not start its own configured error workflow.
+    let next = create_flow(app, alice, vec![debug()], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &next, json!({"accepts_flow_errors":true})).await,
+        StatusCode::OK
+    );
+    save_canvas(app, alice, &sink, vec![bad()], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &sink, json!({"error_handler_id":next})).await,
+        StatusCode::OK
+    );
+    assert!(hook(app, &source, "/errors", None).await.is_server_error());
+    assert_eq!(
+        state
+            .executions
+            .get_history(sink_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        state.executions.get_history(sink_id, 50).await.unwrap()[0].status,
+        "error"
+    );
+    assert!(state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&next).unwrap(), 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Revocation takes effect even for already published source workflows.
+    assert_eq!(
+        configure_errors(app, alice, &sink, json!({"accepts_flow_errors":false})).await,
+        StatusCode::OK
+    );
+    assert!(hook(app, &source, "/errors", None).await.is_server_error());
+    assert_eq!(
+        state
+            .executions
+            .get_history(sink_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
     let (app, state) = test_app().await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     check_failed_run_retry(&app, &state, &alice, &bob).await;
+    check_webhook_error_workflow(&app, &state, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

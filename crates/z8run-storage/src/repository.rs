@@ -12,6 +12,11 @@ pub trait FlowRepository: Send + Sync {
     /// Saves a flow (creates or updates).
     async fn save_flow(&self, flow: &Flow) -> Result<(), StorageError>;
 
+    /// Replace the saved canvas only while owner and serialized revision still match.
+    async fn save_reviewed_canvas(
+        &self, flow: &Flow, owner: Uuid, expected: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, StorageError>;
+
     /// Gets a flow by ID.
     async fn get_flow(&self, id: Uuid) -> Result<Flow, StorageError>;
 

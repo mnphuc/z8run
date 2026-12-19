@@ -1,5 +1,5 @@
-//! Review-only workflow drafts. Generation may use an opted-in model, but
-//! neither endpoint persists, executes, or publishes a workflow.
+//! Workflow draft preview, generation, and explicit apply. Only apply saves
+//! the editable canvas; none of these endpoints execute or publish a flow.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +11,8 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use uuid::Uuid;
 use z8run_core::{
@@ -22,7 +23,7 @@ use z8run_core::{
 
 use crate::{auth::Claims, error::ApiError, state::AppState};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DraftRequest {
     base_updated_at: String,
@@ -30,7 +31,7 @@ pub(crate) struct DraftRequest {
     edges: Vec<DraftEdge>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftNode {
     id: String,
@@ -38,7 +39,7 @@ struct DraftNode {
     operation: Operation,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Pass,
@@ -47,7 +48,7 @@ enum Operation {
     Extract { path: String },
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DraftEdge {
     source: String,
@@ -222,6 +223,8 @@ fn preview(stored: &Flow, body: DraftRequest) -> Result<Value, ApiError> {
 
     Ok(json!({
         "mode":"preview", "base_updated_at":revision, "requires_review":true,
+        "proposal": &body,
+        "review_id": review_id(stored.id, &body),
         "canvas_nodes":canvas_nodes,"canvas_edges":canvas_edges,
         "changes":{
             "added_nodes":added_nodes,"updated_nodes":updated_nodes,"removed_nodes":removed_nodes,
@@ -450,4 +453,44 @@ pub(crate) async fn generate_draft(
         },
     )
     .map(Json)
+}
+
+/// A content identifier, not an authorization token. Authorization is the
+/// owner's session, explicit confirmation, validation, and the atomic revision check.
+fn review_id(id: Uuid, proposal: &DraftRequest) -> String {
+    let text = serde_json::to_vec(&(id, proposal)).expect("serializable draft");
+    hex::encode(Sha256::digest(text))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplyRequest {
+    confirmed: bool,
+    review_id: String,
+    proposal: DraftRequest,
+}
+
+pub(crate) async fn apply_draft(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ApplyRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let mut saved = state.storage.get_flow_for_user(id, claims.sub).await?;
+    if !body.confirmed || body.review_id != review_id(id, &body.proposal) {
+        return Err(ApiError::bad_request("Explicit confirmation and the matching reviewed proposal are required"));
+    }
+    let candidate = preview(&saved, body.proposal)?;
+    let expected = saved.updated_at;
+    for key in ["canvas_nodes", "canvas_edges"] {
+        saved.metadata.positions.insert(key.to_string(), candidate[key].clone());
+    }
+    if crate::error_workflow::opted_in(&saved) && !crate::error_workflow::eligible(&saved) {
+        return Err(ApiError::bad_request("The reviewed canvas does not meet the error workflow requirements"));
+    }
+    saved.updated_at = chrono::Utc::now().max(expected + chrono::Duration::microseconds(1));
+    if !state.storage.save_reviewed_canvas(&saved, claims.sub, expected).await? {
+        return Err(ApiError::conflict("Saved workflow changed; review a new draft"));
+    }
+    Ok(Json(json!({"id":id,"updated_at":saved.updated_at.to_rfc3339(),"status":"saved","published":false})))
 }

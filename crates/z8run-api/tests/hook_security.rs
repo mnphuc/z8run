@@ -803,6 +803,42 @@ async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedMode
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    let flow = create_flow(app, alice, vec![
+        trigger("hook", "/saved", json!({})), http_out("reply", 201),
+    ], vec![edge("hook", "reply")]).await;
+    assert_eq!(deploy(app, alice, &flow).await.0, StatusCode::OK);
+    let flow_path = format!("/api/v1/flows/{flow}");
+    let (_, saved) = send(app, "GET", &flow_path, Some(alice), None).await;
+    let proposal = json!({"base_updated_at":saved["updated_at"],
+        "nodes":[{"id":"new","label":"A reviewed change","operation":{"kind":"literal","value":42}}],
+        "edges":[]});
+    let preview_path = format!("{flow_path}/drafts/preview");
+    let apply_path = format!("{flow_path}/drafts/apply");
+    let (status, preview) = send(app, "POST", &preview_path, Some(alice), Some(proposal)).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let mut request = json!({"confirmed":false,"review_id":preview["review_id"],"proposal":preview["proposal"]});
+    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(request.clone())).await.0, StatusCode::BAD_REQUEST);
+    request["confirmed"] = true.into();
+    assert_eq!(send(app, "POST", &apply_path, Some(bob), Some(request.clone())).await.0, StatusCode::NOT_FOUND);
+    let mut altered = request.clone();
+    altered["proposal"]["nodes"][0]["operation"]["value"] = 43.into();
+    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(altered)).await.0, StatusCode::BAD_REQUEST);
+
+    let (first, second) = tokio::join!(
+        send(app, "POST", &apply_path, Some(alice), Some(request.clone())),
+        send(app, "POST", &apply_path, Some(alice), Some(request.clone()))
+    );
+    let statuses = [first.0, second.0];
+    assert!(statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT), "{first:?} {second:?}");
+    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(request)).await.0, StatusCode::CONFLICT);
+    let (_, current) = send(app, "GET", &flow_path, Some(alice), None).await;
+    assert_eq!(current["canvas_nodes"][0]["data"]["config"]["outputValue"], 42);
+    assert_eq!(current["deployed"], true);
+    assert!(state.executions.get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50).await.unwrap().is_empty());
+    assert_eq!(hook(app, &flow, "/saved", None).await, StatusCode::CREATED);
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
     let (app, state, model) = test_app().await;
@@ -813,6 +849,7 @@ async fn hook_and_flow_ownership_security() {
     check_manual_subflows(&app, &state, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
+    check_reviewed_apply(&app, &state, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

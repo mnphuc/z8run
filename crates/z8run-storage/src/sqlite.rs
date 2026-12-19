@@ -84,6 +84,22 @@ impl FlowRepository for SqliteStorage {
         Ok(())
     }
 
+    async fn save_reviewed_canvas(
+        &self, flow: &Flow, owner: Uuid, expected: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, StorageError> {
+        let data = serde_json::to_string(flow)
+            .map_err(|error| StorageError::Serialization(error.to_string()))?;
+        let expected = expected.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        let result = sqlx::query("UPDATE flows SET data = ?1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4 AND json_extract(data, '$.updated_at') = ?5")
+            .bind(data)
+            .bind(flow.updated_at.to_rfc3339())
+            .bind(flow.id.to_string())
+            .bind(owner.to_string())
+            .bind(expected)
+            .execute(&self.pool).await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn get_flow(&self, id: Uuid) -> Result<Flow, StorageError> {
         let id_str = id.to_string();
 

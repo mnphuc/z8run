@@ -374,6 +374,37 @@ To exercise the API and worker in a disposable local server:
 node scripts/smoke-manual-queue.mjs ./target/debug/z8run
 ```
 
+### Authenticated HTTP requests and page collection
+
+The HTTP Request node accepts optional `auth` and `pagination` objects in
+its canvas/API configuration. For example:
+
+```json
+{
+  "url": "https://api.example.com/items",
+  "method": "GET",
+  "timeout": 10000,
+  "auth": {"type": "bearer", "token": "vault:api_token"},
+  "pagination": {
+    "pageParam": "page", "sizeParam": "limit",
+    "pageSize": 50, "startPage": 1, "maxPages": 10, "itemsPath": "data.items"
+  }
+}
+```
+
+Basic auth uses `{"type":"basic","username":"reader","password":"vault:api_password"}`.
+This does not acquire or refresh OAuth tokens. The destination origin is fixed
+for new modes; sending credentials or custom headers in these modes requires
+HTTPS. Requests still obey the server's egress policy and do not follow HTTP
+redirects in these modes.
+
+Page collection supports GET with a numeric page parameter. Configure an empty
+`itemsPath` for a top-level array. It collects results until an empty or short
+page, returns the combined array in `body` and the count in `pages`, and
+fails instead of returning partial results if it reaches the page, byte or
+time limit. The timeout applies to the entire collection, not each page.
+Maximums are 20 pages, 100 items per page, and 1 MiB total response data.
+
 ### WebSocket
 
 Connect to `ws://localhost:7700/ws/engine` to receive execution events as JSON messages (`flow_started`, `node_completed`, `flow_stopped`, ...). The connection is authenticated with the session cookie, and each user only receives events for their own flows.

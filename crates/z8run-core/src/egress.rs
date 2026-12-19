@@ -297,8 +297,16 @@ pub struct EgressClient {
 }
 
 impl EgressClient {
-    #[allow(clippy::disallowed_methods)] // the one sanctioned construction
     pub fn new(policy: EgressPolicy) -> Self {
+        Self::with_redirects(policy, true)
+    }
+
+    pub(crate) fn without_redirects(policy: EgressPolicy) -> Self {
+        Self::with_redirects(policy, false)
+    }
+
+    #[allow(clippy::disallowed_methods)] // the one sanctioned construction
+    fn with_redirects(policy: EgressPolicy, follow: bool) -> Self {
         let policy = Arc::new(policy);
         let redirect_policy = Arc::clone(&policy);
         let mut builder = reqwest::Client::builder()
@@ -307,6 +315,9 @@ impl EgressClient {
                 policy: Arc::clone(&policy),
             }))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if !follow {
+                    return attempt.stop();
+                }
                 if attempt.previous().len() >= MAX_REDIRECTS {
                     return attempt.error("too many redirects");
                 }
@@ -364,8 +375,17 @@ impl EgressClient {
     }
 
     /// Reads the body, failing once it passes the policy's size cap.
-    pub async fn read_bytes(&self, mut resp: Response) -> Result<Vec<u8>, EgressError> {
-        let max = self.policy.max_response_bytes;
+    pub async fn read_bytes(&self, resp: Response) -> Result<Vec<u8>, EgressError> {
+        self.read_bytes_with_limit(resp, self.policy.max_response_bytes)
+            .await
+    }
+
+    pub(crate) async fn read_bytes_with_limit(
+        &self,
+        mut resp: Response,
+        limit: usize,
+    ) -> Result<Vec<u8>, EgressError> {
+        let max = self.policy.max_response_bytes.min(limit);
         if resp.content_length().is_some_and(|len| len > max as u64) {
             return Err(EgressError::TooLarge(max));
         }
@@ -415,6 +435,13 @@ static CLIENT: LazyLock<EgressClient> = LazyLock::new(|| {
 /// The process-wide client, configured from the environment on first use.
 pub fn client() -> &'static EgressClient {
     &CLIENT
+}
+
+/// Shares the configured egress policy but never forwards a request to a redirect.
+pub(crate) fn client_without_redirects() -> &'static EgressClient {
+    static NO_REDIRECTS: LazyLock<EgressClient> =
+        LazyLock::new(|| EgressClient::without_redirects(client().policy().clone()));
+    &NO_REDIRECTS
 }
 
 /// Formats a request error with its causes, so a refusal by the resolver

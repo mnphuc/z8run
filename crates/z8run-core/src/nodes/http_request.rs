@@ -75,6 +75,8 @@ enum HttpAuth {
         username: String,
         password: String,
     },
+    #[serde(rename = "oauth2_client_credentials")]
+    OAuth2ClientCredentials(ClientCredentials),
 }
 
 impl HttpAuth {
@@ -84,7 +86,7 @@ impl HttpAuth {
 
     fn apply(&self, request: RequestBuilder) -> RequestBuilder {
         match self {
-            Self::None => request,
+            Self::None | Self::OAuth2ClientCredentials(_) => request,
             Self::Bearer { token } => request.bearer_auth(token),
             Self::Basic { username, password } => request.basic_auth(username, Some(password)),
         }
@@ -99,6 +101,7 @@ impl HttpAuth {
             Self::Basic { username, password } => {
                 resolved(username) && !username.contains(':') && resolved(password)
             }
+            Self::OAuth2ClientCredentials(oauth) => oauth.usable(),
         }
     }
 
@@ -117,6 +120,109 @@ impl HttpAuth {
         matches!(scheme, "https" | "http")
             && Url::parse(&format!("{scheme}://{endpoint}"))
                 .is_ok_and(|base| base.origin() == actual.origin())
+    }
+}
+
+/// OAuth 2.0 client credentials (RFC 6749 §§2.3.1 and 4.4).
+/// No user delegation, refresh token, persisted access token, or cross-run cache.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientCredentials {
+    token_url: String,
+    client_id: String,
+    client_secret: String,
+    #[serde(default)]
+    scope: String,
+}
+
+impl ClientCredentials {
+    fn endpoint(&self) -> Option<Url> {
+        let url = Url::parse(&self.token_url).ok()?;
+        (self.token_url.starts_with("https://")
+            && !self
+                .token_url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            && !self.token_url.contains(['{', '}', '@', '\\'])
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then_some(url)
+    }
+
+    fn usable(&self) -> bool {
+        let credential = |value: &str| {
+            !value.trim().is_empty()
+                && value.len() <= 4096
+                && !value.starts_with("vault:")
+                && !value.chars().any(char::is_control)
+        };
+        self.endpoint().is_some()
+            && credential(&self.client_id)
+            && credential(&self.client_secret)
+            && self.scope.len() <= 1024
+            && (self.scope.is_empty()
+                || self.scope.split(' ').all(|segment| {
+                    !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|b| matches!(b, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+                }))
+    }
+
+    fn request(&self, request: RequestBuilder) -> RequestBuilder {
+        // RFC 6749 requires form encoding each component before Basic encoding.
+        let encode = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        let mut form = vec![("grant_type", "client_credentials")];
+        if !self.scope.is_empty() {
+            form.push(("scope", &self.scope));
+        }
+        request
+            .basic_auth(encode(&self.client_id), Some(encode(&self.client_secret)))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .form(&form)
+    }
+
+    async fn exchange(
+        &self,
+        client: &EgressClient,
+        request: RequestBuilder,
+    ) -> Result<String, &'static str> {
+        let response = self
+            .request(request)
+            .send()
+            .await
+            .map_err(|_| "OAuth token request failed")?;
+        if !response.status().is_success() {
+            return Err("OAuth token endpoint rejected the request");
+        }
+        let body = client
+            .read_bytes_with_limit(response, 16 * 1024)
+            .await
+            .map_err(|_| "Could not read a bounded OAuth token response")?;
+        Self::parse_token(&body).ok_or("OAuth token endpoint did not return a valid bearer token")
+    }
+
+    fn parse_token(body: &[u8]) -> Option<String> {
+        #[derive(serde::Deserialize)]
+        struct Token {
+            access_token: String,
+            token_type: String,
+        }
+        let token: Token = serde_json::from_slice(body).ok()?;
+        // RFC 6750 bearer syntax, with a separate bound for the request header.
+        let value = token.access_token.trim_end_matches('=');
+        (token.token_type.eq_ignore_ascii_case("bearer")
+            && token.access_token.len() <= 8192
+            && !value.is_empty()
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~+/".contains(&b)))
+        .then_some(token.access_token)
     }
 }
 
@@ -196,7 +302,11 @@ impl HttpRequestNode {
         msg.derive(msg.source_node, "error", payload)
     }
 
-    fn request_headers(&self, mut request: RequestBuilder) -> RequestBuilder {
+    fn request_headers(
+        &self,
+        mut request: RequestBuilder,
+        oauth_token: Option<&str>,
+    ) -> RequestBuilder {
         if let Value::Object(headers) = &self.headers {
             for (key, value) in headers {
                 if let Some(text) = value.as_str() {
@@ -204,7 +314,11 @@ impl HttpRequestNode {
                 }
             }
         }
-        self.auth.apply(request)
+        if let Some(token) = oauth_token {
+            request.bearer_auth(token)
+        } else {
+            self.auth.apply(request)
+        }
     }
 
     async fn pages(
@@ -212,6 +326,7 @@ impl HttpRequestNode {
         client: &EgressClient,
         pagination: &Pagination,
         base: &Url,
+        oauth_token: Option<&str>,
     ) -> Result<Value, String> {
         let mut items = Vec::new();
         let mut bytes = 0;
@@ -219,7 +334,7 @@ impl HttpRequestNode {
             let url = pagination.url(base, pagination.start_page + i);
             let request = client.get(url.as_str()).map_err(|e| e.to_string())?;
             let response = self
-                .request_headers(request)
+                .request_headers(request, oauth_token)
                 .send()
                 .await
                 .map_err(|e| crate::egress::describe(&e))?;
@@ -263,11 +378,8 @@ impl HttpRequestNode {
                 .into(),
         )
     }
-}
 
-#[async_trait::async_trait]
-impl NodeExecutor for HttpRequestNode {
-    async fn process(&self, msg: FlowMessage) -> Z8Result<Vec<FlowMessage>> {
+    async fn process_request(&self, msg: FlowMessage) -> Z8Result<Vec<FlowMessage>> {
         // Resolve URL templates: e.g. "https://api.example.com/{req.body.id}"
         let resolved_url = resolve_template(&self.url, &msg.payload);
 
@@ -278,6 +390,7 @@ impl NodeExecutor for HttpRequestNode {
             "HTTP Request outbound"
         );
 
+        let mut oauth_token = None;
         if self.auth.configured() || self.pagination.is_some() {
             let Ok(base) = Url::parse(&resolved_url) else {
                 return Ok(vec![self.error_output(
@@ -299,11 +412,32 @@ impl NodeExecutor for HttpRequestNode {
                     false,
                 )]);
             }
+            if let HttpAuth::OAuth2ClientCredentials(oauth) = &self.auth {
+                let error =
+                    |reason| Ok(vec![self.error_output(&msg, &resolved_url, reason, false)]);
+                if self.validate().await.is_err() {
+                    return error("Invalid OAuth HTTP Request configuration");
+                }
+                let Some(endpoint) = oauth.endpoint() else {
+                    return error("OAuth requires a fixed HTTPS token endpoint");
+                };
+                let client = crate::egress::client_without_redirects();
+                if client.policy().check_url(&base).is_err() {
+                    return error("OAuth resource URL was blocked by the egress policy");
+                }
+                let Ok(request) = client.post(endpoint.as_str()) else {
+                    return error("OAuth token endpoint was blocked by the egress policy");
+                };
+                match oauth.exchange(client, request).await {
+                    Ok(token) => oauth_token = Some(token),
+                    Err(reason) => return error(reason),
+                }
+            }
             if let Some(pagination) = &self.pagination {
                 let client = crate::egress::client_without_redirects();
                 return Ok(vec![match tokio::time::timeout(
                     Duration::from_millis(self.timeout_ms),
-                    self.pages(client, pagination, &base),
+                    self.pages(client, pagination, &base, oauth_token.as_deref()),
                 )
                 .await
                 {
@@ -350,7 +484,7 @@ impl NodeExecutor for HttpRequestNode {
         // Set timeout
         request = request.timeout(std::time::Duration::from_millis(self.timeout_ms));
 
-        request = self.request_headers(request);
+        request = self.request_headers(request, oauth_token.as_deref());
 
         // Extract body from the incoming message payload using body_path
         if !self.body_path.is_empty() && self.method != "GET" && self.method != "HEAD" {
@@ -422,6 +556,29 @@ impl NodeExecutor for HttpRequestNode {
             )]),
         }
     }
+}
+
+#[async_trait::async_trait]
+impl NodeExecutor for HttpRequestNode {
+    async fn process(&self, msg: FlowMessage) -> Z8Result<Vec<FlowMessage>> {
+        if !matches!(&self.auth, HttpAuth::OAuth2ClientCredentials(_)) {
+            return self.process_request(msg).await;
+        }
+        match tokio::time::timeout(
+            Duration::from_millis(self.timeout_ms),
+            self.process_request(msg.clone()),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Ok(vec![self.error_output(
+                &msg,
+                &self.url,
+                "OAuth HTTP request exceeded its total timeout",
+                true,
+            )]),
+        }
+    }
 
     async fn configure(&mut self, config: serde_json::Value) -> Z8Result<()> {
         configure_fields!(config, self,
@@ -447,6 +604,12 @@ impl NodeExecutor for HttpRequestNode {
 
     async fn validate(&self) -> Z8Result<()> {
         require_non_empty(&self.url, "HTTP Request node requires a URL")?;
+        if matches!(&self.auth, HttpAuth::OAuth2ClientCredentials(oauth) if !oauth.usable()) {
+            return Err(crate::Z8Error::Internal(
+                "OAuth requires a static HTTPS token URL, resolved credentials and valid scope"
+                    .into(),
+            ));
+        }
         if !self.auth.usable()
             || (self.auth.configured()
                 && self.headers.as_object().is_some_and(|h| {
@@ -630,6 +793,203 @@ mod tests {
         .usable());
     }
 
+    fn oauth_fixture() -> ClientCredentials {
+        ClientCredentials {
+            token_url: "https://issuer.example/connect/token".into(),
+            client_id: "app:name".into(),
+            client_secret: "s e+c".into(),
+            scope: "items.read items.write".into(),
+        }
+    }
+
+    #[test]
+    fn oauth_checks_endpoint_credentials_and_token_format() {
+        let mut oauth = oauth_fixture();
+        assert!(oauth.usable());
+        for url in [
+            "http://issuer.example/token",
+            "https://{issuer}/token",
+            "https://issuer.example/{tenant}/token",
+            "https://user:secret@issuer.example/token",
+            "https://issuer.example/token?secret=fixture",
+            "https://issuer.example/token#fragment",
+        ] {
+            oauth.token_url = url.into();
+            assert!(!oauth.usable(), "{url}");
+        }
+        oauth = oauth_fixture();
+        oauth.client_secret = "vault:missing".into();
+        assert!(!oauth.usable());
+        oauth = oauth_fixture();
+        oauth.scope = "items.read  items.write".into();
+        assert!(!oauth.usable());
+        assert!(serde_json::from_value::<HttpAuth>(serde_json::json!({
+            "type":"oauth2_client_credentials",
+            "token_url":"https://issuer.example/token",
+            "client_id":"id",
+            "client_secret":"secret",
+        }))
+        .unwrap()
+        .usable());
+        for response in [
+            r#"{"access_token":"abc","token_type":"MAC"}"#,
+            r#"{"access_token":"abc def","token_type":"Bearer"}"#,
+            r#"{"access_token":"abc=def","token_type":"Bearer"}"#,
+            r#"{"access_token":"===","token_type":"Bearer"}"#,
+            r#"{"access_token":"abc"}"#,
+        ] {
+            assert!(ClientCredentials::parse_token(response.as_bytes()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_process_refuses_insecure_destination_or_conflicting_headers() {
+        for (resource, issuer, headers, reason) in [
+            (
+                "http://resource.example/items",
+                "https://issuer.example/token",
+                Value::Null,
+                "fixed origin",
+            ),
+            (
+                "https://{target}/items",
+                "https://issuer.example/token",
+                Value::Null,
+                "fixed origin",
+            ),
+            (
+                "https://resource.example/items",
+                "http://issuer.example/token",
+                Value::Null,
+                "Invalid OAuth HTTP Request configuration",
+            ),
+            (
+                "https://resource.example/items",
+                "https://issuer.example/token",
+                serde_json::json!({"aUthorizatioN":"fixture-custom"}),
+                "Invalid OAuth HTTP Request configuration",
+            ),
+        ] {
+            let mut oauth = oauth_fixture();
+            oauth.token_url = issuer.into();
+            let node = HttpRequestNode {
+                name: "fixture".into(),
+                url: resource.into(),
+                method: "GET".into(),
+                headers,
+                body_path: String::new(),
+                timeout_ms: 2000,
+                auth: HttpAuth::OAuth2ClientCredentials(oauth),
+                pagination: None,
+            };
+            let msg = FlowMessage::new(
+                uuid::Uuid::now_v7(),
+                "out",
+                serde_json::json!({"target":"resource.example"}),
+                uuid::Uuid::now_v7(),
+            );
+            let out = node.process(msg).await.unwrap();
+            assert_eq!(out[0].source_port, "error");
+            assert!(out[0].payload["error"].as_str().unwrap().contains(reason));
+            assert!(!out[0].payload.to_string().contains("fixture-custom"));
+            assert!(!out[0].payload.to_string().contains("issuer.example"));
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_exchange_sends_only_basic_and_form_then_pages_use_bearer() {
+        let oauth = oauth_fixture();
+        let client =
+            EgressClient::without_redirects(crate::egress::EgressPolicy::strict("127.0.0.1"));
+        let token_json = "\r\n{\"access_token\":\"fixture+/=\",\"token_type\":\"bearer\",\"refresh_token\":\"not-returned\"}";
+        let (base, server) =
+            staged_responses(vec![("200 OK", token_json), ("200 OK", "\r\n[1]")]).await;
+        let (token, output) = tokio::time::timeout(Duration::from_secs(3), async {
+            let token = oauth
+                .exchange(
+                    &client,
+                    client.post(base.join("/token").unwrap().as_str()).unwrap(),
+                )
+                .await
+                .unwrap();
+            // Test a real resource request builder with the token obtained from
+            // the mock; the complete processing path separately enforces HTTPS.
+            let node = HttpRequestNode {
+                name: "fixture".into(),
+                url: base.to_string(),
+                method: "GET".into(),
+                headers: Value::Null,
+                body_path: String::new(),
+                timeout_ms: 2000,
+                auth: HttpAuth::OAuth2ClientCredentials(oauth_fixture()),
+                pagination: None,
+            };
+            let pagination = Pagination {
+                page_param: "page".into(),
+                size_param: "size".into(),
+                page_size: 2,
+                start_page: 1,
+                max_pages: 2,
+                items_path: String::new(),
+            };
+            let output = node
+                .pages(&client, &pagination, &base, Some(&token))
+                .await
+                .unwrap();
+            (token, output)
+        })
+        .await
+        .unwrap();
+        assert_eq!(token, "fixture+/=");
+        assert_eq!(output["body"], serde_json::json!([1]));
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("POST /token HTTP/1.1\r\n"));
+        assert!(requests[0].contains("authorization: Basic YXBwJTNBbmFtZTpzK2UlMkJj\r\n"));
+        assert!(requests[0].ends_with("grant_type=client_credentials&scope=items.read+items.write"));
+        assert!(requests[1].contains("authorization: Bearer fixture+/=\r\n"));
+        assert!(!requests[1].contains("Basic"));
+        assert!(!requests[1].contains("not-returned"));
+    }
+
+    #[tokio::test]
+    async fn oauth_errors_never_return_token_endpoint_body() {
+        let oauth = oauth_fixture();
+        for (status, body, limit, expected) in [
+            (
+                "307 Temporary Redirect\r\nLocation: /never",
+                "\r\nprivate-fixture",
+                16384,
+                "OAuth token endpoint rejected the request",
+            ),
+            (
+                "401 Unauthorized",
+                "\r\nprivate-fixture",
+                16384,
+                "OAuth token endpoint rejected the request",
+            ),
+            (
+                "200 OK",
+                "\r\nprivate-fixture",
+                8,
+                "Could not read a bounded OAuth token response",
+            ),
+        ] {
+            let client = EgressClient::without_redirects(
+                crate::egress::EgressPolicy::strict("127.0.0.1").with_max_response_bytes(limit),
+            );
+            let (base, server) = staged_responses(vec![(status, body)]).await;
+            let error = tokio::time::timeout(
+                Duration::from_secs(3),
+                oauth.exchange(&client, client.post(base.as_str()).unwrap()),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error, expected);
+            assert_eq!(server.await.unwrap().len(), 1);
+        }
+    }
+
     async fn staged_responses(
         replies: Vec<(&'static str, &'static str)>,
     ) -> (Url, tokio::task::JoinHandle<Vec<String>>) {
@@ -646,19 +1006,23 @@ mod tests {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut headers = Vec::new();
                 let mut bytes = [0u8; 512];
-                while !headers.ends_with(b"\r\n\r\n") {
+                loop {
+                    if let Some(i) = headers.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let len = std::str::from_utf8(&headers[..i])
+                            .unwrap()
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                        if headers.len() >= i + 4 + len {
+                            break;
+                        }
+                    }
                     let size = stream.read(&mut bytes).await.unwrap();
                     assert!(size > 0 && headers.len() < 8192);
                     headers.extend_from_slice(&bytes[..size]);
                 }
-                requests.push(
-                    String::from_utf8(headers)
-                        .unwrap()
-                        .lines()
-                        .next()
-                        .unwrap()
-                        .to_string(),
-                );
+                requests.push(String::from_utf8(headers).unwrap());
                 let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n{body}", body.len() - 2);
                 stream.write_all(response.as_bytes()).await.unwrap();
             }
@@ -694,16 +1058,21 @@ mod tests {
             ("200 OK", "\r\n{\"data\":{\"items\":[3]}}"),
         ])
         .await;
-        let report =
-            tokio::time::timeout(Duration::from_secs(3), node.pages(&client, &pages, &base))
-                .await
-                .unwrap()
-                .unwrap();
+        let report = tokio::time::timeout(
+            Duration::from_secs(3),
+            node.pages(&client, &pages, &base, None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(report["body"], serde_json::json!([1, 2, 3]));
         assert_eq!(report["pages"], 2);
         let requests = server.await.unwrap();
         assert_eq!(
-            requests,
+            requests
+                .iter()
+                .map(|request| request.lines().next().unwrap())
+                .collect::<Vec<_>>(),
             [
                 "GET /items?other=x&page=1&size=2 HTTP/1.1",
                 "GET /items?other=x&page=2&size=2 HTTP/1.1"
@@ -713,21 +1082,25 @@ mod tests {
         pages.max_pages = 1;
         let (base, server) =
             staged_responses(vec![("200 OK", "\r\n{\"data\":{\"items\":[1,2]}}")]).await;
-        let error =
-            tokio::time::timeout(Duration::from_secs(3), node.pages(&client, &pages, &base))
-                .await
-                .unwrap()
-                .unwrap_err();
+        let error = tokio::time::timeout(
+            Duration::from_secs(3),
+            node.pages(&client, &pages, &base, None),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
         assert!(error.contains("maxPages"));
         server.await.unwrap();
 
         let (base, server) =
             staged_responses(vec![("302 Found\r\nLocation: /no-follow", "\r\n")]).await;
-        let error =
-            tokio::time::timeout(Duration::from_secs(3), node.pages(&client, &pages, &base))
-                .await
-                .unwrap()
-                .unwrap_err();
+        let error = tokio::time::timeout(
+            Duration::from_secs(3),
+            node.pages(&client, &pages, &base, None),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
         assert_eq!(error, "Pagination stopped at HTTP 302");
         assert_eq!(server.await.unwrap().len(), 1);
 
@@ -736,11 +1109,13 @@ mod tests {
         );
         let (base, server) =
             staged_responses(vec![("200 OK", "\r\n{\"data\":{\"items\":[1]}}")]).await;
-        let error =
-            tokio::time::timeout(Duration::from_secs(3), node.pages(&limited, &pages, &base))
-                .await
-                .unwrap()
-                .unwrap_err();
+        let error = tokio::time::timeout(
+            Duration::from_secs(3),
+            node.pages(&limited, &pages, &base, None),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
         assert!(error.contains("byte budget"));
         server.await.unwrap();
     }

@@ -393,10 +393,31 @@ its canvas/API configuration. For example:
 ```
 
 Basic auth uses `{"type":"basic","username":"reader","password":"vault:api_password"}`.
-This does not acquire or refresh OAuth tokens. The destination origin is fixed
-for new modes; sending credentials or custom headers in these modes requires
-HTTPS. Requests still obey the server's egress policy and do not follow HTTP
-redirects in these modes.
+For machine-to-machine APIs, the HTTP Request node also accepts this `auth`
+configuration through the canvas JSON/API:
+
+```json
+{
+  "type": "oauth2_client_credentials",
+  "token_url": "https://issuer.example.com/oauth2/token",
+  "client_id": "workflow-reader",
+  "client_secret": "vault:workflow_reader_secret",
+  "scope": "items.read"
+}
+```
+
+Use the vault for the client secret and trust both the token issuer and the
+resource API. The issuer must support OAuth client credentials with
+`client_secret_basic`. The node obtains one bearer token per execution and
+uses it for every page in that execution. It does not expose the issuer's
+response or store the token. There is no user authorization, refresh-token
+flow, or cross-execution cache. `scope` is optional. The token URL is static
+with no query or fragment, and the token exchange and resource calls share
+the node's total timeout.
+
+The resource origin is fixed. Authenticated calls require HTTPS and obey
+the server's egress policy; neither authenticated calls nor pagination
+follow redirects.
 
 Page collection supports GET with a numeric page parameter. Configure an empty
 `itemsPath` for a top-level array. It collects results until an empty or short

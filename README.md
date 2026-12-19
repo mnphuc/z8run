@@ -407,6 +407,12 @@ Maximums are 20 pages, 100 items per page, and 1 MiB total response data.
 
 ### Review a generated workflow draft
 
+In the visual editor, save any pending changes, then open **AI draft**. Choose
+create or repair, review what will be sent to the configured model, and
+generate a preview. Inspect the node changes and the exact proposal before
+confirming **Save reviewed draft**. If the saved canvas changed in the meantime,
+generate a fresh preview. Saving does not run or republish the workflow.
+
 `POST /api/v1/flows/{id}/drafts/preview` validates a bounded proposal and
 returns the proposed canvas and its graph differences. It checks ownership
 and requires the current `updated_at` from the flow detail as its

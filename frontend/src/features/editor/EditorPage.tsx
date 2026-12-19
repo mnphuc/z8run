@@ -15,6 +15,7 @@ import { useCallback, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { FlowCanvas } from "./canvas/FlowCanvas";
 import { ConfigPanel } from "./panels/ConfigPanel";
+import { DraftDialog } from "./panels/DraftDialog";
 import { ExecutionLog } from "./panels/ExecutionLog";
 import { NodePalette } from "./toolbar/NodePalette";
 
@@ -100,6 +101,11 @@ function EditorInner() {
   return (
     <div className="h-screen flex flex-col">
       <Header />
+      {id && (
+        <div className="flex justify-end border-b px-3 py-1">
+          <DraftDialog key={id} flowId={id} />
+        </div>
+      )}
       <div className="flex flex-1 overflow-hidden">
         {sidebarOpen && <NodePalette />}
         <div className="flex-1 flex flex-col">

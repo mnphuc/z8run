@@ -337,6 +337,22 @@ and receives only event and code plus source flow, execution and trace IDs, not
 request headers, body, raw errors or secrets. Dispatch is best-effort and
 in-process, not a durable queue: a busy or unavailable handler is skipped.
 
+### Call a reusable workflow manually
+
+Enable the target via `PUT /api/v1/flows/{id}` with
+`{"accepts_subflow_calls":true}`. In a caller's canvas, add a node with
+`data.type: "subflow"` and `data.config: {"workflow_id":"TARGET_UUID"}`.
+Connect its `input` and `output` handles as usual, then start the caller.
+The same-owner target must have one entry with an `input` port and one exit
+with an `output` port. Links are resolved from the current saved canvases on
+each manual run. Disable the target flag to prevent new calls.
+
+The target is inlined and executes as part of the caller: it receives the
+incoming message and passes its output forward, without a separate execution
+record. Calls from webhooks, scheduled flows, and error handlers are not
+supported yet. Recursion, foreign targets, and expansion beyond four nested
+calls, 256 nodes or 1,024 edges are rejected.
+
 ### WebSocket
 
 Connect to `ws://localhost:7700/ws/engine` to receive execution events as JSON messages (`flow_started`, `node_completed`, `flow_stopped`, ...). The connection is authenticated with the session cookie, and each user only receives events for their own flows.

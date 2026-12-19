@@ -343,6 +343,14 @@ async fn update_flow(
             .insert("viewport".to_string(), viewport.clone());
     }
 
+    if let Some(value) = payload.get(crate::subflows::OPT_IN) {
+        let enabled = value
+            .as_bool()
+            .ok_or_else(|| ApiError::bad_request("accepts_subflow_calls must be a boolean"))?;
+        flow.metadata
+            .positions
+            .insert(crate::subflows::OPT_IN.to_string(), enabled.into());
+    }
     if let Some(value) = payload.get(crate::error_workflow::ENABLED_KEY) {
         let enabled = value
             .as_bool()
@@ -458,6 +466,7 @@ async fn get_flow(
         "deployed": deployed,
         "error_handler_id": crate::error_workflow::target(&flow),
         "accepts_flow_errors": crate::error_workflow::opted_in(&flow),
+        "accepts_subflow_calls": crate::subflows::opted_in(&flow),
         "nodes": flow.nodes,
         "edges": flow.edges,
         "canvas_nodes": canvas_nodes,
@@ -500,8 +509,13 @@ async fn start_flow(
         .map_err(ApiError::from)?;
 
     // Build an executable Flow from canvas state (returns id_map for frontend feedback)
-    let (exec_flow, id_map) =
-        canvas_to_flow(&stored_flow, claims.sub, state.vault.as_ref()).await?;
+    let (exec_flow, id_map) = crate::subflows::compile_manual(
+        &stored_flow,
+        claims.sub,
+        state.storage.as_ref(),
+        state.vault.as_ref(),
+    )
+    .await?;
 
     info!(
         flow_id = %id,
@@ -949,7 +963,13 @@ async fn retry_execution(
         ));
     }
 
-    let (flow, _) = canvas_to_flow(&stored, claims.sub, state.vault.as_ref()).await?;
+    let (flow, _) = crate::subflows::compile_manual(
+        &stored,
+        claims.sub,
+        state.storage.as_ref(),
+        state.vault.as_ref(),
+    )
+    .await?;
     if flow.nodes.iter().any(|node| {
         let kind = node.node_type.0.as_str();
         HOOK_NODE_TYPES.contains(&kind) || matches!(kind, "timer" | "cron-trigger" | "mqtt")
@@ -1557,6 +1577,7 @@ async fn import_flow(
         "prompt-template",
         "sanitize",
         "structured-output",
+        "subflow",
         "stt",
         "summarizer",
         "switch",

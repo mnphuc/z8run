@@ -567,6 +567,110 @@ async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &st
     );
 }
 
+async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    use z8run_core::engine::EngineEvent;
+    let ordinary =
+        |id: &str, kind: &str, config: Value| json!({"id":id,"data":{"type":kind,"config":config}});
+    let call = |id: &str, target: &str| ordinary(id, "subflow", json!({"workflow_id":target}));
+    let leaf = create_flow(
+        app,
+        alice,
+        vec![ordinary(
+            "copy",
+            "function",
+            json!({"template":{"copied":"{from_parent}"}}),
+        )],
+        vec![],
+    )
+    .await;
+    let wrapper = create_flow(app, alice, vec![call("nested", &leaf)], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &wrapper, json!({"accepts_subflow_calls":true})).await,
+        StatusCode::OK
+    );
+    let parent = create_flow(
+        app,
+        alice,
+        vec![
+            ordinary("seed", "function", json!({"outputValue":{"from_parent":7}})),
+            call("left", &wrapper),
+            call("right", &wrapper),
+            ordinary("out1", "debug", json!({})),
+            ordinary("out2", "debug", json!({})),
+        ],
+        vec![
+            edge("seed", "left"),
+            edge("seed", "right"),
+            edge("left", "out1"),
+            edge("right", "out2"),
+        ],
+    )
+    .await;
+
+    assert_eq!(deploy(app, alice, &parent).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        configure_errors(app, alice, &leaf, json!({"accepts_subflow_calls":true})).await,
+        StatusCode::OK
+    );
+    let foreign = create_flow(app, bob, vec![call("foreign", &wrapper)], vec![]).await;
+    assert_eq!(deploy(app, bob, &foreign).await.0, StatusCode::NOT_FOUND);
+
+    let mut events = state.engine.subscribe_events();
+    let (status, started) = deploy(app, alice, &parent).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let ids = started["node_map"].as_object().unwrap();
+    assert_ne!(ids["left"], ids["right"]);
+    let outputs = [ids["out1"].as_str().unwrap(), ids["out2"].as_str().unwrap()];
+    let outputs = outputs.map(|id| uuid::Uuid::parse_str(id).unwrap());
+    let parent_id = uuid::Uuid::parse_str(&parent).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut found = std::collections::HashSet::new();
+        while found.len() < outputs.len() {
+            if let EngineEvent::NodeCompleted {
+                flow_id,
+                node_id,
+                output_preview,
+                ..
+            } = events.recv().await.unwrap()
+            {
+                if flow_id == parent_id && outputs.contains(&node_id) {
+                    assert_eq!(output_preview, Some(json!({"copied":7})));
+                    found.insert(node_id);
+                }
+            }
+        }
+    })
+    .await
+    .expect("Both callers must forward the child result");
+    assert_eq!(
+        await_execution(app, alice, &parent, &started["trace_id"]).await["status"],
+        "completed"
+    );
+    assert!(state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&leaf).unwrap(), 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // A callable child cannot also act as a webhook or create a recursive call graph.
+    let public = create_flow(
+        app,
+        alice,
+        vec![trigger("in", "/call", json!({})), call("child", &leaf)],
+        vec![edge("in", "child")],
+    )
+    .await;
+    assert_eq!(deploy(app, alice, &public).await.0, StatusCode::BAD_REQUEST);
+    save_canvas(app, alice, &leaf, vec![call("loop", &wrapper)], vec![]).await;
+    let (status, body) = deploy(app, alice, &parent).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Recursive"));
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
     let (app, state) = test_app().await;
@@ -574,6 +678,7 @@ async fn hook_and_flow_ownership_security() {
     let bob = register(&app, "bob").await;
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
+    check_manual_subflows(&app, &state, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

@@ -589,29 +589,23 @@ fn cmd_info() {
 /// Validate a JSON flow file.
 async fn cmd_validate(file: &str) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(file)?;
-    let flow: z8run_core::Flow = serde_json::from_str(&content)?;
+    let mut flow: z8run_core::Flow = serde_json::from_str(&content)?;
+    let mut ids = std::collections::HashSet::new();
+    anyhow::ensure!(flow.nodes.iter().all(|node| ids.insert(node.id)), "Duplicate node ID");
+    for edge in std::mem::take(&mut flow.edges) {
+        flow.connect(edge.from_node, edge.from_port, edge.to_node, edge.to_port)?;
+    }
+    let order = flow.topological_order()?;
 
     println!("Flow: {} ({})", flow.name, flow.id);
     println!("Nodes: {}", flow.nodes.len());
     println!("Edges: {}", flow.edges.len());
-
-    // Validate DAG
-    match flow.validate_acyclic() {
-        Ok(()) => println!("✓ Valid graph (DAG without cycles)"),
-        Err(e) => println!("✗ Error: {}", e),
-    }
-
-    // Topological order
-    match flow.topological_order() {
-        Ok(order) => {
-            println!("✓ Execution order:");
-            for (i, node_id) in order.iter().enumerate() {
-                if let Some(node) = flow.find_node(*node_id) {
-                    println!("  {}. {} ({})", i + 1, node.name, node.node_type);
-                }
-            }
+    println!("✓ Valid graph (DAG without cycles)");
+    println!("✓ Execution order:");
+    for (i, node_id) in order.iter().enumerate() {
+        if let Some(node) = flow.find_node(*node_id) {
+            println!("  {}. {} ({})", i + 1, node.name, node.node_type);
         }
-        Err(e) => println!("✗ Error: {}", e),
     }
 
     Ok(())

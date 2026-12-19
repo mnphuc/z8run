@@ -671,6 +671,55 @@ async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob:
         .contains("Recursive"));
 }
 
+async fn check_draft_preview_is_read_only(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    let flow = create_flow(app, alice, vec![
+        json!({"id":"old","data":{"type":"http-request","label":"Existing node","config":{"auth":{"token":"private-fixture"}}}}),
+        json!({"id":"same-id","data":{"type":"function","label":"Existing","config":{}}}),
+    ], vec![edge("old","same-id")]).await;
+    let base_path = format!("/api/v1/flows/{flow}");
+    let (_, stored) = send(app, "GET", &base_path, Some(alice), None).await;
+    let path = format!("{base_path}/drafts/preview");
+    let draft = json!({
+        "base_updated_at":stored["updated_at"],
+        "nodes":[
+            {"id":"same-id","label":"Changed title","operation":{"kind":"literal","value":{"x":7}}},
+            {"id":"leaf","label":"Read x","operation":{"kind":"extract","path":"x"}}
+        ],
+        "edges":[{"source":"same-id","target":"leaf"}]
+    });
+    assert_eq!(send(app, "POST", &path, Some(bob), Some(draft.clone())).await.0, StatusCode::NOT_FOUND);
+    let (status, preview) = send(app, "POST", &path, Some(alice), Some(draft.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["requires_review"], true);
+    assert_eq!(preview["changes"], json!({
+        "added_nodes":["leaf"], "updated_nodes":["same-id"], "removed_nodes":["old"],
+        "added_edges":1, "removed_edges":1
+    }));
+    assert!(!preview.to_string().contains("private-fixture"));
+    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"]["x"], 7);
+    let (_, unchanged) = send(app, "GET", &base_path, Some(alice), None).await;
+    assert_eq!(unchanged["updated_at"], stored["updated_at"]);
+    assert_eq!(unchanged["canvas_nodes"], stored["canvas_nodes"]);
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    assert!(state.executions.get_history(flow_id, 50).await.unwrap().is_empty());
+
+    for edges in [json!([{"source":"same-id","target":"leaf"},{"source":"leaf","target":"same-id"}]),
+        json!([{"source":"same-id","target":"missing"}]),
+        json!([{"source":"same-id","target":"leaf"},{"source":"same-id","target":"leaf"}])] {
+        let mut rejected = draft.clone();
+        rejected["edges"] = edges;
+        assert_eq!(send(app, "POST", &path, Some(alice), Some(rejected)).await.0, StatusCode::BAD_REQUEST);
+    }
+    let mut network = draft.clone();
+    network["nodes"][0]["operation"] = json!({"kind":"http_request","url":"https://example.test"});
+    assert_eq!(send(app, "POST", &path, Some(alice), Some(network)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut vault = draft.clone();
+    vault["nodes"][0]["operation"]["value"] = json!({"bad":["vault:do-not-resolve"]});
+    assert_eq!(send(app, "POST", &path, Some(alice), Some(vault)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(app, "PUT", &base_path, Some(alice), Some(json!({"name":"edited after draft"}))).await.0, StatusCode::OK);
+    assert_eq!(send(app, "POST", &path, Some(alice), Some(draft)).await.0, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
     let (app, state) = test_app().await;
@@ -679,6 +728,7 @@ async fn hook_and_flow_ownership_security() {
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
+    check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

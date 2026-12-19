@@ -31,6 +31,10 @@ pub fn api_routes() -> Router<Arc<AppState>> {
             get(get_flow).put(update_flow).delete(delete_flow),
         )
         .route("/flows/{id}/start", post(start_flow))
+        .route(
+            "/flows/{id}/drafts/preview",
+            post(crate::drafts::preview_draft).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/flows/{id}/jobs", post(queue_manual_flow))
         .route("/jobs/{id}", get(get_job))
         .route("/flows/{id}/stop", post(stop_flow))

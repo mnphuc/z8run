@@ -405,6 +405,25 @@ fails instead of returning partial results if it reaches the page, byte or
 time limit. The timeout applies to the entire collection, not each page.
 Maximums are 20 pages, 100 items per page, and 1 MiB total response data.
 
+### Review a generated workflow draft
+
+`POST /api/v1/flows/{id}/drafts/preview` validates a bounded proposal and
+returns the proposed canvas and its graph differences. It checks ownership
+and requires the current `updated_at` from the flow detail as its
+`base_updated_at`. The endpoint neither invokes a model nor saves, deploys,
+or runs a flow.
+
+A proposal contains `nodes` with `id`, `label` and an `operation`
+(`{"kind":"pass"}`, `{"kind":"literal","value":...}`, or
+`{"kind":"extract","path":"field.subfield"}`) and `edges` with
+`source` and `target` node IDs. Unknown operations, vault references,
+invalid edges, cycles and stale drafts are rejected. Only the new canvas and
+changed node IDs/edge counts are returned, not replaced credentials or old
+configs. A separate explicit review/apply integration is not included.
+
+`z8run validate graph.json` returns a failing exit code on malformed JSON,
+cycles, duplicate node IDs or invalid edges/ports in a native core flow file.
+
 ### WebSocket
 
 Connect to `ws://localhost:7700/ws/engine` to receive execution events as JSON messages (`flow_started`, `node_completed`, `flow_stopped`, ...). The connection is authenticated with the session cookie, and each user only receives events for their own flows.

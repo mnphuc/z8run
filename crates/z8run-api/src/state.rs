@@ -22,6 +22,8 @@ pub struct AppState {
     pub executions: Arc<dyn ExecutionRepository>,
     /// Opt-in durable manual execution queue.
     pub(crate) job_queue: Option<Arc<dyn JobQueue>>,
+    pub(crate) draft_model: Option<Arc<dyn crate::draft_model::DraftModel>>,
+    pub(crate) draft_slots: tokio::sync::Semaphore,
     job_worker_started: AtomicBool,
     /// Credential vault for storing encrypted secrets.
     pub vault: Arc<dyn CredentialVault>,
@@ -72,6 +74,8 @@ impl AppState {
             user_storage,
             executions,
             job_queue: None,
+            draft_model: None,
+            draft_slots: tokio::sync::Semaphore::new(4),
             job_worker_started: AtomicBool::new(false),
             vault,
             jwt_secret,
@@ -85,6 +89,12 @@ impl AppState {
     /// Configure the opt-in queue before starting the server.
     pub fn with_job_queue(mut self, queue: Arc<dyn JobQueue>) -> Self {
         self.job_queue = Some(queue);
+        self
+    }
+
+    /// Configure an explicitly enabled draft model before starting the server.
+    pub fn with_draft_model(mut self, model: Arc<dyn crate::draft_model::DraftModel>) -> Self {
+        self.draft_model = Some(model);
         self
     }
 

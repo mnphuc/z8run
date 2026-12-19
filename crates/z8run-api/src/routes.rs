@@ -32,6 +32,10 @@ pub fn api_routes() -> Router<Arc<AppState>> {
         )
         .route("/flows/{id}/start", post(start_flow))
         .route(
+            "/flows/{id}/drafts/generate",
+            post(crate::drafts::generate_draft).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
             "/flows/{id}/drafts/preview",
             post(crate::drafts::preview_draft).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
         )

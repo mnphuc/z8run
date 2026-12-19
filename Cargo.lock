@@ -4900,6 +4900,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
+ "async-trait",
  "axum",
  "axum-extra",
  "base64",

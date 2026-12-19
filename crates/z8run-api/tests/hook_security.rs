@@ -68,7 +68,32 @@ async fn backends() -> Backends {
     (storage.clone(), storage.clone(), storage, vault)
 }
 
-async fn test_app() -> (Router, Arc<AppState>) {
+#[derive(Default)]
+struct ScriptedModel {
+    responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+    calls: std::sync::Mutex<Vec<(String, Option<Value>)>>,
+    hold: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+impl ScriptedModel {
+    fn push(&self, value: Value) {
+        self.responses.lock().unwrap().push_back(value.to_string());
+    }
+}
+#[async_trait::async_trait]
+impl z8run_api::draft_model::DraftModel for ScriptedModel {
+    async fn propose(&self, instruction: &str, shape: Option<Value>) -> Result<String, z8run_api::draft_model::DraftModelError> {
+        self.calls.lock().unwrap().push((instruction.into(), shape));
+        if self.hold.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.entered.notify_one();
+            self.resume.notified().await;
+        }
+        self.responses.lock().unwrap().pop_front().ok_or(z8run_api::draft_model::DraftModelError)
+    }
+}
+
+async fn test_app() -> (Router, Arc<AppState>, Arc<ScriptedModel>) {
     // 0 disables a limiter (SEC-006); keep the suite from being throttled.
     for var in [
         "Z8_RATE_LIMIT_API",
@@ -84,6 +109,7 @@ async fn test_app() -> (Router, Arc<AppState>) {
 
     // A single shared connection keeps the in-memory database alive.
     let (flows, users, executions, vault) = backends().await;
+    let model = Arc::new(ScriptedModel::default());
     let state = Arc::new(AppState::new(
         flows,
         users,
@@ -91,9 +117,9 @@ async fn test_app() -> (Router, Arc<AppState>) {
         vault,
         "integration-test-jwt-secret".to_string(),
         0,
-    ));
+    ).with_draft_model(model.clone()));
     z8run_core::nodes::register_builtin_nodes(&state.engine).await;
-    (build_router(Arc::clone(&state)), state)
+    (build_router(Arc::clone(&state)), state, model)
 }
 
 /// Sends a request and returns `(status, json body or Null)`.
@@ -720,15 +746,73 @@ async fn check_draft_preview_is_read_only(app: &Router, state: &AppState, alice:
     assert_eq!(send(app, "POST", &path, Some(alice), Some(draft)).await.0, StatusCode::CONFLICT);
 }
 
+async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedModel, alice: &str, bob: &str) {
+    let flow = create_flow(app, alice, vec![
+        json!({"id":"private-id","data":{"type":"function","label":"Old private label","config":{"outputValue":"Private literal"}}}),
+    ], vec![]).await;
+    let base_path = format!("/api/v1/flows/{flow}");
+    let (_, original) = send(app, "GET", &base_path, Some(alice), None).await;
+    let endpoint = format!("{base_path}/drafts/generate");
+    let request = json!({
+        "base_updated_at":original["updated_at"],
+        "instruction":"Make a constant output",
+        "intent":"create",
+        "allow_model_request":true
+    });
+    let mut denied = request.clone();
+    denied["allow_model_request"] = false.into();
+    assert_eq!(send(app, "POST", &endpoint, Some(alice), Some(denied)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(app, "POST", &endpoint, Some(bob), Some(request.clone())).await.0, StatusCode::NOT_FOUND);
+    assert!(model.calls.lock().unwrap().is_empty());
+
+    let draft = json!({"nodes":[{"id":"new","label":"Constant","operation":{"kind":"literal","value":7}}],"edges":[]});
+    model.push(draft.clone());
+    let (status, preview) = send(app, "POST", &endpoint, Some(alice), Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"], 7);
+    assert_eq!(model.calls.lock().unwrap()[0], ("Make a constant output".into(), None));
+    assert_eq!(preview["requires_review"], true);
+
+    let mut repair = request.clone();
+    repair["intent"] = "repair".into();
+    model.push(json!({"nodes":[
+        {"id":"n1","label":"ignored for keep","operation":{"kind":"keep"}},
+        {"id":"new-tail","label":"Pass result","operation":{"kind":"pass"}}
+    ],"edges":[{"source":"n1","target":"new-tail"}]}));
+    let (status, preview) = send(app, "POST", &endpoint, Some(alice), Some(repair)).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(model.calls.lock().unwrap()[1].1, Some(json!({"nodes":[{"id":"n1","kind":"literal"}],"edges":[]})));
+    assert_eq!(preview["canvas_nodes"][0]["id"], "private-id");
+    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"], "Private literal");
+    assert_eq!(preview["canvas_edges"][0]["source"], "private-id");
+
+    model.push(json!({"nodes":[{"id":"x","label":"No HTTP","operation":{"kind":"http_request"}}],"edges":[]}));
+    assert_eq!(send(app, "POST", &endpoint, Some(alice), Some(request.clone())).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(app, "GET", &base_path, Some(alice), None).await.1["canvas_nodes"], original["canvas_nodes"]);
+    assert!(state.executions.get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50).await.unwrap().is_empty());
+
+    model.push(draft);
+    model.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = async { send(app, "POST", &endpoint, Some(alice), Some(request)).await.0 };
+    let edit = async {
+        model.entered.notified().await;
+        assert_eq!(send(app, "PUT", &base_path, Some(alice), Some(json!({"name":"Edited during generation"}))).await.0, StatusCode::OK);
+        model.resume.notify_one();
+    };
+    let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(3), async { tokio::join!(response,edit) }).await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
-    let (app, state) = test_app().await;
+    let (app, state, model) = test_app().await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
+    check_model_drafts(&app, &state, &model, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

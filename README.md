@@ -421,6 +421,24 @@ invalid edges, cycles and stale drafts are rejected. Only the new canvas and
 changed node IDs/edge counts are returned, not replaced credentials or old
 configs. A separate explicit review/apply integration is not included.
 
+An operator can opt in to model-assisted proposals with
+`Z8_DRAFT_MODEL_ENABLE=1`, `Z8_DRAFT_MODEL_URL` (a fixed HTTPS Chat
+Completions URL), `Z8_DRAFT_MODEL_NAME`, and `Z8_DRAFT_MODEL_API_KEY`.
+The configured provider must support JSON object responses and
+`max_tokens`. It is disabled by default and never follows redirects.
+
+Send `POST /api/v1/flows/{id}/drafts/generate` with
+`base_updated_at`, `intent` (`create` or `repair`), `instruction`,
+and `allow_model_request: true`. This sends the instruction to the
+operator's configured model and may incur model charges. Do not put secrets
+or customer data in the instruction. Create sends no saved graph. Repair
+supports the same restricted node set and sends only anonymous node aliases,
+operation kinds and wiring, not saved labels, values or credentials. Unchanged
+operations can be filled back in locally. Model output is treated as untrusted;
+the API returns a validated preview only, with an ownership and revision
+check after the response. It does not save or run the proposal.
+
+
 `z8run validate graph.json` returns a failing exit code on malformed JSON,
 cycles, duplicate node IDs or invalid edges/ports in a native core flow file.
 

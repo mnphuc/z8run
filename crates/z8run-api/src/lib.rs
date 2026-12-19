@@ -5,6 +5,7 @@
 //! and WebSockets for real-time communication.
 
 pub mod auth;
+pub mod draft_model;
 mod drafts;
 pub mod error;
 mod error_workflow;

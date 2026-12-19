@@ -1,5 +1,5 @@
-//! Review-only workflow drafts. Never resolve credentials, run nodes, call a
-//! provider, persist canvas edits or publish a workflow from this endpoint.
+//! Review-only workflow drafts. Generation may use an opted-in model, but
+//! neither endpoint persists, executes, or publishes a workflow.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,6 +8,7 @@ use std::{
 
 use axum::{
     extract::{Path, State},
+    http::StatusCode,
     Json,
 };
 use serde::Deserialize;
@@ -37,10 +38,11 @@ struct DraftNode {
     operation: Operation,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Pass,
+    Keep,
     Literal { value: Value },
     Extract { path: String },
 }
@@ -237,4 +239,215 @@ pub(crate) async fn preview_draft(
 ) -> Result<Json<Value>, ApiError> {
     let stored = state.storage.get_flow_for_user(id, claims.sub).await?;
     preview(&stored, body).map(Json)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Intent {
+    Create,
+    Repair,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GenerateRequest {
+    base_updated_at: String,
+    instruction: String,
+    intent: Intent,
+    allow_model_request: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelDraft {
+    nodes: Vec<DraftNode>,
+    edges: Vec<DraftEdge>,
+}
+
+struct PriorNode {
+    id: String,
+    label: String,
+    operation: Operation,
+}
+
+fn prior_node(node: &Value) -> Option<(&'static str, PriorNode)> {
+    let id = node["id"].as_str().filter(|id| small_id(id))?;
+    let data = &node["data"];
+    let cfg = data["config"].as_object()?;
+    let (kind, operation) = match data["type"].as_str()? {
+        "function" if cfg.is_empty() => ("pass", Operation::Pass),
+        "function" if cfg.len() == 1 => (
+            "literal",
+            Operation::Literal {
+                value: cfg.get("outputValue")?.clone(),
+            },
+        ),
+        "json" if cfg.len() == 2 && cfg.get("action")?.as_str()? == "extract" => (
+            "extract",
+            Operation::Extract {
+                path: cfg.get("path")?.as_str()?.to_string(),
+            },
+        ),
+        _ => return None,
+    };
+    operation.canvas().ok()?;
+    Some((
+        kind,
+        PriorNode {
+            id: id.to_string(),
+            label: data["label"].as_str()?.to_string(),
+            operation,
+        },
+    ))
+}
+
+/// No original labels, IDs, configuration, URLs or payloads go to the model.
+fn repair_shape(stored: &Flow) -> Result<(Value, BTreeMap<String, PriorNode>), ApiError> {
+    let items = stored
+        .metadata
+        .positions
+        .get("canvas_nodes")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty() && items.len() <= 32)
+        .ok_or_else(|| {
+            ApiError::bad_request("Repair needs an existing draft-compatible workflow")
+        })?;
+    let mut nodes = Vec::new();
+    let mut aliases = BTreeMap::new();
+    let mut originals = BTreeMap::new();
+    for (idx, old) in items.iter().enumerate() {
+        let alias = format!("n{}", idx + 1);
+        let (kind, node) = prior_node(old).ok_or_else(|| {
+            ApiError::bad_request("This workflow has operations outside the draft repair scope")
+        })?;
+        if aliases.insert(node.id.clone(), alias.clone()).is_some() {
+            return Err(ApiError::bad_request(
+                "Cannot repair a workflow with duplicate node IDs",
+            ));
+        }
+        nodes.push(json!({"id":alias,"kind":kind}));
+        originals.insert(alias, node);
+    }
+    let raw_edges = stored
+        .metadata
+        .positions
+        .get("canvas_edges")
+        .and_then(Value::as_array);
+    let old_edges = edges(raw_edges);
+    if old_edges.len() > 64 || old_edges.len() != raw_edges.map_or(0, Vec::len) {
+        return Err(ApiError::bad_request(
+            "Existing workflow has unsupported connection metadata",
+        ));
+    }
+    let mut shape_edges = Vec::new();
+    for (from, source_handle, to, target_handle) in old_edges {
+        let (source, target) = match (aliases.get(&from), aliases.get(&to)) {
+            (Some(source), Some(target))
+                if source_handle == "output" && target_handle == "input" =>
+            {
+                (source, target)
+            }
+            _ => {
+                return Err(ApiError::bad_request(
+                    "Existing workflow uses unsupported connections",
+                ))
+            }
+        };
+        shape_edges.push(json!({"source":source,"target":target}));
+    }
+    Ok((json!({"nodes":nodes,"edges":shape_edges}), originals))
+}
+
+fn restore_aliases(
+    draft: &mut ModelDraft,
+    originals: &BTreeMap<String, PriorNode>,
+) -> Result<(), ApiError> {
+    fn restore(id: &mut String, originals: &BTreeMap<String, PriorNode>) -> Result<(), ApiError> {
+        if let Some(prior) = originals.get(id.as_str()) {
+            *id = prior.id.clone();
+        } else if !id.starts_with("new-") || originals.values().any(|prior| prior.id == *id) {
+            return Err(ApiError::bad_request(
+                "Repair must refer to existing aliases or unused new- IDs",
+            ));
+        }
+        Ok(())
+    }
+    for node in &mut draft.nodes {
+        if matches!(node.operation, Operation::Keep) {
+            let prior = originals
+                .get(node.id.as_str())
+                .ok_or_else(|| ApiError::bad_request("Only an existing alias can use keep"))?;
+            node.operation = prior.operation.clone();
+            node.label = prior.label.clone();
+        }
+        restore(&mut node.id, originals)?;
+    }
+    for edge in &mut draft.edges {
+        restore(&mut edge.source, originals)?;
+        restore(&mut edge.target, originals)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn generate_draft(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<GenerateRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let model = state.draft_model.as_ref().ok_or(ApiError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        message: "Draft model is not enabled".into(),
+    })?;
+    if !body.allow_model_request
+        || body.instruction.trim().is_empty()
+        || body.instruction.len() > 2_000
+    {
+        return Err(ApiError::bad_request(
+            "Model work requires explicit consent and a prompt of at most 2000 bytes",
+        ));
+    }
+    let stored = state.storage.get_flow_for_user(id, claims.sub).await?;
+    if body.base_updated_at != stored.updated_at.to_rfc3339() {
+        return Err(ApiError::conflict(
+            "Saved workflow changed; refresh the draft",
+        ));
+    }
+    let (shape, originals) = match body.intent {
+        Intent::Create => (None, None),
+        Intent::Repair => {
+            let (shape, originals) = repair_shape(&stored)?;
+            (Some(shape), Some(originals))
+        }
+    };
+    let _slot = state.draft_slots.try_acquire().map_err(|_| ApiError {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        message: "Draft model is busy".into(),
+    })?;
+    let response = model
+        .propose(&body.instruction, shape)
+        .await
+        .map_err(|_| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: "Draft model returned no usable proposal".into(),
+        })?;
+    if response.len() > 64 * 1024 {
+        return Err(ApiError::bad_request("Generated proposal is too large"));
+    }
+    let mut candidate: ModelDraft = serde_json::from_str(&response)
+        .map_err(|_| ApiError::bad_request("Generated proposal does not match the draft schema"))?;
+    if let Some(originals) = originals.as_ref() {
+        restore_aliases(&mut candidate, originals)?;
+    }
+    // Recheck ownership and the saved revision after waiting on a model.
+    let current = state.storage.get_flow_for_user(id, claims.sub).await?;
+    preview(
+        &current,
+        DraftRequest {
+            base_updated_at: body.base_updated_at,
+            nodes: candidate.nodes,
+            edges: candidate.edges,
+        },
+    )
+    .map(Json)
 }

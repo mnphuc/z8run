@@ -301,7 +301,7 @@ impl EgressClient {
         Self::with_redirects(policy, true)
     }
 
-    pub(crate) fn without_redirects(policy: EgressPolicy) -> Self {
+    pub fn without_redirects(policy: EgressPolicy) -> Self {
         Self::with_redirects(policy, false)
     }
 
@@ -380,7 +380,7 @@ impl EgressClient {
             .await
     }
 
-    pub(crate) async fn read_bytes_with_limit(
+    pub async fn read_bytes_with_limit(
         &self,
         mut resp: Response,
         limit: usize,

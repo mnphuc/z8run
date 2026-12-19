@@ -434,11 +434,14 @@ async fn cmd_serve(
     let state =
         z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
     let queue_enabled = std::env::var("Z8_MANUAL_QUEUE").as_deref() == Ok("1");
-    let state = Arc::new(if queue_enabled {
-        state.with_job_queue(jobs)
+    let state = if queue_enabled { state.with_job_queue(jobs) } else { state };
+    let state = if let Some(model) = z8run_api::draft_model::configured_from_env()
+        .map_err(anyhow::Error::msg)? {
+        state.with_draft_model(model)
     } else {
         state
-    });
+    };
+    let state = Arc::new(state);
 
     // Register built-in node executors
     z8run_core::nodes::register_builtin_nodes(&state.engine).await;

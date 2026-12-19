@@ -1,11 +1,13 @@
 //! Application shared state.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use z8run_core::engine::FlowEngine;
 use z8run_core::nodes::http_out::{self, WebhookResponders};
 use z8run_storage::credential_vault::CredentialVault;
+use z8run_storage::job_queue::JobQueue;
 use z8run_storage::repository::{ExecutionRepository, FlowRepository, UserRepository};
 
 /// Global application state, shared between handlers.
@@ -18,6 +20,9 @@ pub struct AppState {
     pub user_storage: Arc<dyn UserRepository>,
     /// Execution-history storage (records flow runs).
     pub executions: Arc<dyn ExecutionRepository>,
+    /// Opt-in durable manual execution queue.
+    pub(crate) job_queue: Option<Arc<dyn JobQueue>>,
+    job_worker_started: AtomicBool,
     /// Credential vault for storing encrypted secrets.
     pub vault: Arc<dyn CredentialVault>,
     /// Secret for signing JWT tokens.
@@ -66,12 +71,27 @@ impl AppState {
             storage,
             user_storage,
             executions,
+            job_queue: None,
+            job_worker_started: AtomicBool::new(false),
             vault,
             jwt_secret,
             port,
             webhook_responders: responders,
             hook_limits: crate::hook_limits::HookLimits::from_env(),
             plugin_nodes: std::sync::RwLock::new(Vec::new()),
+        }
+    }
+
+    /// Configure the opt-in queue before starting the server.
+    pub fn with_job_queue(mut self, queue: Arc<dyn JobQueue>) -> Self {
+        self.job_queue = Some(queue);
+        self
+    }
+
+    /// Start one consumer after all builtin and plugin nodes are registered.
+    pub fn start_job_worker(self: &Arc<Self>) {
+        if self.job_queue.is_some() && !self.job_worker_started.swap(true, Ordering::SeqCst) {
+            crate::job_worker::spawn(Arc::downgrade(self));
         }
     }
 

@@ -31,6 +31,8 @@ pub fn api_routes() -> Router<Arc<AppState>> {
             get(get_flow).put(update_flow).delete(delete_flow),
         )
         .route("/flows/{id}/start", post(start_flow))
+        .route("/flows/{id}/jobs", post(queue_manual_flow))
+        .route("/jobs/{id}", get(get_job))
         .route("/flows/{id}/stop", post(stop_flow))
         .route("/flows/{id}/export", get(export_flow))
         .route("/flows/{id}/executions", get(get_executions))
@@ -577,6 +579,61 @@ async fn start_flow(
             "node_map": node_map,
         })))
     }
+}
+
+fn job_queue(state: &AppState) -> Result<&dyn z8run_storage::job_queue::JobQueue, ApiError> {
+    state.job_queue.as_deref().ok_or_else(|| ApiError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        message: "Manual workflow queue is not enabled".into(),
+    })
+}
+
+/// Enqueue a saved manual workflow; execution starts asynchronously.
+async fn queue_manual_flow(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<z8run_storage::job_queue::Job>), ApiError> {
+    let queue = job_queue(&state)?;
+    let stored = state.storage.get_flow_for_user(id, claims.sub).await?;
+    let raw_nodes = stored
+        .metadata
+        .positions
+        .get("canvas_nodes")
+        .and_then(serde_json::Value::as_array);
+    if raw_nodes.is_none_or(|nodes| {
+        nodes.is_empty()
+            || nodes.iter().any(|node| {
+                let data = &node["data"];
+                is_external_trigger(
+                    data["type"]
+                        .as_str()
+                        .or_else(|| data["nodeType"].as_str())
+                        .unwrap_or(""),
+                )
+            })
+    }) {
+        return Err(ApiError::bad_request(
+            "Queue supports saved manual workflows only",
+        ));
+    }
+    let queued = queue
+        .enqueue(id, claims.sub, &stored.updated_at.to_rfc3339())
+        .await?
+        .ok_or_else(|| ApiError::not_found("Flow not found"))?;
+    Ok((StatusCode::ACCEPTED, Json(queued)))
+}
+
+async fn get_job(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<z8run_storage::job_queue::Job>, ApiError> {
+    let job = job_queue(&state)?
+        .get_owned(id, claims.sub)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Workflow job not found"))?;
+    Ok(Json(job))
 }
 
 /// Canvas node types that expose an HTTP hook entry point.

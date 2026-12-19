@@ -289,6 +289,7 @@ type Backends = (
     Arc<dyn z8run_storage::repository::UserRepository>,
     Arc<dyn z8run_storage::repository::ExecutionRepository>,
     Arc<dyn z8run_storage::credential_vault::CredentialVault>,
+    Arc<dyn z8run_storage::job_queue::JobQueue>,
 );
 
 /// Start the z8run server.
@@ -369,12 +370,14 @@ async fn cmd_serve(
         }
     }
 
-    let (storage, user_storage, executions, vault): Backends = if url.starts_with("postgres") {
+    let (storage, user_storage, executions, vault, jobs): Backends = if url.starts_with("postgres")
+    {
         tracing::info!(url = %mask_db_url(&url), "Connecting to PostgreSQL");
         let pg = z8run_storage::postgres::PgStorage::new(&url).await?;
         pg.migrate().await?;
         tracing::info!("PostgreSQL ready");
         let pg_arc = Arc::new(pg);
+        let jobs = Arc::new(z8run_storage::job_queue::PgJobQueue(pg_arc.pool().clone()));
         let vault_pg = Arc::new(z8run_storage::credential_vault::PgCredentialVault::new(
             pg_arc.pool().clone(),
             &vault_secret,
@@ -384,6 +387,7 @@ async fn cmd_serve(
             pg_arc.clone() as Arc<dyn z8run_storage::repository::UserRepository>,
             pg_arc as Arc<dyn z8run_storage::repository::ExecutionRepository>,
             vault_pg as Arc<dyn z8run_storage::credential_vault::CredentialVault>,
+            jobs as Arc<dyn z8run_storage::job_queue::JobQueue>,
         )
     } else {
         tracing::info!(url = %mask_db_url(&url), "Connecting to SQLite");
@@ -391,6 +395,9 @@ async fn cmd_serve(
         sqlite.migrate().await?;
         tracing::info!("SQLite ready");
         let sqlite_arc = Arc::new(sqlite);
+        let jobs = Arc::new(z8run_storage::job_queue::SqliteJobQueue(
+            sqlite_arc.pool().clone(),
+        ));
         let vault_sqlite = Arc::new(z8run_storage::credential_vault::SqliteCredentialVault::new(
             sqlite_arc.pool().clone(),
             &vault_secret,
@@ -400,6 +407,7 @@ async fn cmd_serve(
             sqlite_arc.clone() as Arc<dyn z8run_storage::repository::UserRepository>,
             sqlite_arc as Arc<dyn z8run_storage::repository::ExecutionRepository>,
             vault_sqlite as Arc<dyn z8run_storage::credential_vault::CredentialVault>,
+            jobs as Arc<dyn z8run_storage::job_queue::JobQueue>,
         )
     };
     tracing::info!("Credential vault initialized");
@@ -423,14 +431,14 @@ async fn cmd_serve(
     }
 
     // Create application state
-    let state = Arc::new(z8run_api::state::AppState::new(
-        storage,
-        user_storage,
-        executions,
-        vault,
-        jwt_secret,
-        port,
-    ));
+    let state =
+        z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
+    let queue_enabled = std::env::var("Z8_MANUAL_QUEUE").as_deref() == Ok("1");
+    let state = Arc::new(if queue_enabled {
+        state.with_job_queue(jobs)
+    } else {
+        state
+    });
 
     // Register built-in node executors
     z8run_core::nodes::register_builtin_nodes(&state.engine).await;
@@ -451,6 +459,8 @@ async fn cmd_serve(
         }
         Err(e) => tracing::warn!(error = %e, "Plugin registration with engine failed"),
     }
+
+    state.start_job_worker();
 
     // Build router
     let app = z8run_api::build_router(state);

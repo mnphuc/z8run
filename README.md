@@ -353,6 +353,27 @@ record. Calls from webhooks, scheduled flows, and error handlers are not
 supported yet. Recursion, foreign targets, and expansion beyond four nested
 calls, 256 nodes or 1,024 edges are rejected.
 
+### Durable manual jobs (opt-in)
+
+Set `Z8_MANUAL_QUEUE=1` on a **single** z8run server to enable its local worker.
+`POST /api/v1/flows/{id}/jobs` returns HTTP 202 for a saved manual workflow;
+`GET /api/v1/jobs/{id}` returns its state to the owner. Its execution trace ID
+is the job ID. Webhooks and schedules are not queued by this feature. If the
+parent workflow is edited after enqueueing, the worker fails the stale job
+rather than running a different revision. Referenced subflows are resolved when
+the job starts. The API does not store credentials or trigger payloads in jobs.
+
+Queued jobs survive a restart. The database atomically leases each job once,
+and the worker renews its lease while processing. An expired or ambiguous run
+becomes interrupted and is **not** automatically rerun. Review possible side
+effects before submitting a new job. Job states and execution history are
+separate; this is not a multi-server worker deployment mode.
+
+To exercise the API and worker in a disposable local server:
+```sh
+node scripts/smoke-manual-queue.mjs ./target/debug/z8run
+```
+
 ### WebSocket
 
 Connect to `ws://localhost:7700/ws/engine` to receive execution events as JSON messages (`flow_started`, `node_completed`, `flow_stopped`, ...). The connection is authenticated with the session cookie, and each user only receives events for their own flows.

@@ -439,12 +439,13 @@ impl FlowEngine {
         flow: Flow,
         trigger_msg: Option<FlowMessage>,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, trigger_msg, false, None).await
+        self.execute_inner(flow, trigger_msg, false, None, None)
+            .await
     }
 
     /// Starts a fresh run only if the flow has no active execution.
     pub async fn execute_if_idle(&self, flow: Flow) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true, None).await
+        self.execute_inner(flow, None, true, None, None).await
     }
 
     /// Starts a webhook execution with the handler selected from its published snapshot.
@@ -454,7 +455,7 @@ impl FlowEngine {
         trigger: FlowMessage,
         failure_handler: Option<FailureHandlerRef>,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, Some(trigger), false, failure_handler)
+        self.execute_inner(flow, Some(trigger), false, failure_handler, None)
             .await
     }
 
@@ -464,7 +465,14 @@ impl FlowEngine {
         flow: Flow,
         trigger: FlowMessage,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, Some(trigger), true, None).await
+        self.execute_inner(flow, Some(trigger), true, None, None)
+            .await
+    }
+
+    /// Execute a manual queue job using its durable ID as the execution trace.
+    pub async fn execute_job_if_idle(&self, flow: Flow, job_id: Uuid) -> Z8Result<Uuid> {
+        self.execute_inner(flow, None, true, None, Some(job_id))
+            .await
     }
 
     async fn execute_inner(
@@ -473,10 +481,10 @@ impl FlowEngine {
         trigger_msg: Option<FlowMessage>,
         require_idle: bool,
         failure_handler: Option<FailureHandlerRef>,
+        trace_override: Option<Uuid>,
     ) -> Z8Result<Uuid> {
-        let trace_id = trigger_msg
-            .as_ref()
-            .map(|m| m.trace_id)
+        let trace_id = trace_override
+            .or_else(|| trigger_msg.as_ref().map(|m| m.trace_id))
             .unwrap_or_else(Uuid::now_v7);
         let flow_id = flow.id;
 

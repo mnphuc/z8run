@@ -306,6 +306,28 @@ fn split_statements(sql: &str) -> Vec<String> {
         .collect()
 }
 
+// Same schema in both backends. Keep jobs separate from execution history:
+// an enqueued or interrupted request may never have started the engine.
+const JOB_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_jobs (
+    id TEXT PRIMARY KEY,
+    flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    flow_revision TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'leased', 'completed', 'failed', 'interrupted')),
+    created_ms BIGINT NOT NULL,
+    lease_token TEXT,
+    lease_until_ms BIGINT,
+    CHECK (
+        (state = 'leased' AND lease_token IS NOT NULL AND lease_until_ms IS NOT NULL)
+        OR (state <> 'leased' AND lease_token IS NULL AND lease_until_ms IS NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_queue ON workflow_jobs(state, created_ms, id);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_expiry ON workflow_jobs(state, lease_until_ms);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_flow_id ON workflow_jobs(flow_id);
+"#;
+
 /// Run migrations on a PostgreSQL pool.
 pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> {
     tracing::info!("Checking PostgreSQL migrations...");
@@ -451,6 +473,21 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (6, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    let mut tx = pool.begin().await?;
+    let applied_v7: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 7")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v7.is_none() {
+        for statement in split_statements(JOB_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (7, NOW())")
             .execute(&mut *tx)
             .await?;
     }
@@ -618,6 +655,22 @@ pub async fn run_sqlite_migrations(pool: &sqlx::SqlitePool) -> Result<(), Storag
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    let mut tx = pool.begin().await?;
+    let applied_v7: Option<(i64,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 7")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v7.is_none() {
+        for statement in split_statements(JOB_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)")
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;

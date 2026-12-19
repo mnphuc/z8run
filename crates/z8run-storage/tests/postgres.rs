@@ -210,3 +210,29 @@ async fn execution_terminal_states_and_startup_reconciliation() {
         ("stopped".to_string(), Some("interrupted".to_string()))
     );
 }
+
+#[tokio::test]
+async fn queue_claim_and_expiry_are_fenced() {
+    use z8run_storage::job_queue::{JobOutcome, JobQueue, PgJobQueue};
+
+    let pg = pg_or_skip!();
+    let owner = owner(&pg).await;
+    let flow = Flow::new("queue test");
+    pg.save_flow_with_user(&flow, owner).await.unwrap();
+    let jobs = PgJobQueue(pg.pool().clone());
+    let job = jobs.enqueue(flow.id, owner, "v1").await.unwrap().unwrap();
+    let (a, b) = tokio::join!(jobs.claim(), jobs.claim());
+    let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+    assert_eq!(claims.len(), 1);
+    let claim = &claims[0];
+    assert_eq!(claim.id, job.id);
+    assert!(jobs.renew(claim).await.unwrap());
+    sqlx::query("UPDATE workflow_jobs SET lease_until_ms = 0 WHERE id = $1")
+        .bind(&claim.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert!(!jobs.finish(claim, JobOutcome::Completed).await.unwrap());
+    assert_eq!(jobs.interrupt_expired().await.unwrap(), 1);
+    assert!(jobs.claim().await.unwrap().is_none());
+}

@@ -5,6 +5,7 @@
 //! transparent to the rest of the system.
 
 pub mod credential_vault;
+pub mod job_queue;
 pub mod migration;
 pub mod postgres;
 pub mod repository;

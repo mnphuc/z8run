@@ -210,6 +210,23 @@ z8run validate flow.json               # Validate a flow file
 z8run info                             # Show system information
 ```
 
+### Assessing a migration from n8n
+
+Run the local compatibility audit with Node.js 22 or newer:
+
+```sh
+node scripts/audit-n8n.mjs workflow.json
+node --test scripts/audit-n8n.test.mjs
+```
+
+It accepts a workflow export or an array of exports and reports potential z8run
+node replacements, unmapped node types, and items that need manual review:
+credentials, expressions, non-main connections (such as AI tool links), and
+workflow settings. A candidate is not a guarantee of matching behavior or
+version support. The audit does not import, modify, or execute workflows, and
+does not print node parameters or credential contents. It is not a full
+workflow validator.
+
 ### Plugins
 
 Plugins are WebAssembly modules that become nodes in the editor, under

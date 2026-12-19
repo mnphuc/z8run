@@ -364,7 +364,12 @@ impl FlowRepository for PgStorage {
 
 #[async_trait::async_trait]
 impl ExecutionRepository for PgStorage {
-    async fn record_start(&self, flow_id: Uuid, trace_id: Uuid) -> Result<Uuid, StorageError> {
+    async fn record_start(
+        &self,
+        flow_id: Uuid,
+        trace_id: Uuid,
+        no_trigger_payload: bool,
+    ) -> Result<Uuid, StorageError> {
         let id = Uuid::now_v7();
         let id_str = id.to_string();
         let flow_id_str = flow_id.to_string();
@@ -372,13 +377,14 @@ impl ExecutionRepository for PgStorage {
 
         sqlx::query(
             r#"
-            INSERT INTO executions (id, flow_id, trace_id, status, started_at, node_logs)
-            VALUES ($1, $2, $3, 'running', NOW(), '{}')
+            INSERT INTO executions (id, flow_id, trace_id, status, started_at, node_logs, no_trigger_payload)
+            VALUES ($1, $2, $3, 'running', NOW(), '{}', $4)
             "#,
         )
         .bind(&id_str)
         .bind(&flow_id_str)
         .bind(&trace_id_str)
+        .bind(no_trigger_payload)
         .execute(&self.pool)
         .await?;
 
@@ -439,10 +445,10 @@ impl ExecutionRepository for PgStorage {
         let flow_id_str = flow_id.to_string();
         let limit_i64 = limit as i64;
 
-        let rows: Vec<(String, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<i64>, Option<String>, serde_json::Value)> =
+        let rows: Vec<(String, String, String, String, chrono::DateTime<chrono::Utc>, Option<chrono::DateTime<chrono::Utc>>, Option<i64>, Option<String>, serde_json::Value, bool)> =
             sqlx::query_as(
                 r#"
-                SELECT id, flow_id, trace_id, status, started_at, completed_at, duration_ms, error, node_logs
+                SELECT id, flow_id, trace_id, status, started_at, completed_at, duration_ms, error, node_logs, no_trigger_payload
                 FROM executions
                 WHERE flow_id = $1
                 ORDER BY started_at DESC
@@ -469,6 +475,7 @@ impl ExecutionRepository for PgStorage {
                 duration_ms: row.6.map(|v| v as u64),
                 error: row.7.clone(),
                 node_logs: row.8.clone(),
+                no_trigger_payload: row.9,
             };
             records.push(record);
         }

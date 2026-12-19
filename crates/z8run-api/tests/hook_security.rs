@@ -265,11 +265,122 @@ fn two_trigger_canvas(open_status: u16) -> (Vec<Value>, Vec<Value>) {
     )
 }
 
+async fn await_execution(app: &Router, token: &str, flow: &str, trace_id: &Value) -> Value {
+    let path = format!("/api/v1/flows/{flow}/executions");
+    for _ in 0..100 {
+        let (status, body) = send(app, "GET", &path, Some(token), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if let Some(record) = body["executions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["trace_id"] == *trace_id && record["status"] != "running")
+        {
+            return record.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("run {trace_id} did not finish");
+}
+
+async fn check_failed_run_retry(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    let flow = create_flow(
+        app,
+        alice,
+        vec![json!({"id":"bad", "data":{"type":"nonexistent-test-node"}})],
+        vec![],
+    )
+    .await;
+    let (status, started) = deploy(app, alice, &flow).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let failed = await_execution(app, alice, &flow, &started["trace_id"]).await;
+    assert_eq!(failed["status"], "error");
+    assert_eq!(failed["no_trigger_payload"], true);
+
+    let failed_id = failed["id"].as_str().unwrap();
+    let path = format!("/api/v1/flows/{flow}/executions/{failed_id}/retry");
+    let body = json!({"mode":"current_saved"});
+    assert_eq!(
+        send(app, "POST", &path, Some(bob), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(send(app, "POST", &path, Some(alice), Some(json!({})))
+        .await
+        .0
+        .is_client_error());
+
+    save_canvas(
+        app,
+        alice,
+        &flow,
+        vec![json!({"id":"slow", "data":{"type":"delay","config":{"delayMs":500}}})],
+        vec![],
+    )
+    .await;
+    let (status, retried) = send(app, "POST", &path, Some(alice), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_eq!(retried["retry_of"], failed["id"]);
+    assert_ne!(retried["trace_id"], started["trace_id"]);
+    assert_eq!(
+        send(app, "POST", &path, Some(alice), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let completed = await_execution(app, alice, &flow, &retried["trace_id"]).await;
+    assert_eq!(completed["status"], "completed");
+    let success_path = format!(
+        "/api/v1/flows/{flow}/executions/{}/retry",
+        completed["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        send(app, "POST", &success_path, Some(alice), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    let external = state
+        .executions
+        .record_start(flow_id, uuid::Uuid::now_v7(), false)
+        .await
+        .unwrap();
+    state
+        .executions
+        .record_completion(external, "error", 0, Some("synthetic external failure"))
+        .await
+        .unwrap();
+    let external_path = format!("/api/v1/flows/{flow}/executions/{external}/retry");
+    assert_eq!(
+        send(app, "POST", &external_path, Some(alice), Some(body.clone()))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    save_canvas(
+        app,
+        alice,
+        &flow,
+        vec![trigger("webhook", "/preview", json!({}))],
+        vec![],
+    )
+    .await;
+    assert_eq!(
+        send(app, "POST", &path, Some(alice), Some(body)).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
 #[tokio::test]
 async fn hook_and_flow_ownership_security() {
     let (app, state) = test_app().await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
+    check_failed_run_retry(&app, &state, &alice, &bob).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

@@ -34,6 +34,10 @@ pub fn api_routes() -> Router<Arc<AppState>> {
         .route("/flows/{id}/stop", post(stop_flow))
         .route("/flows/{id}/export", get(export_flow))
         .route("/flows/{id}/executions", get(get_executions))
+        .route(
+            "/flows/{id}/executions/{execution_id}/retry",
+            post(retry_execution),
+        )
         .route("/flows/import", post(import_flow))
         // Plugin nodes for the editor palette
         .route("/plugins", get(list_plugins))
@@ -848,6 +852,72 @@ async fn get_executions(
     Ok(Json(serde_json::json!({
         "flow_id": id.to_string(),
         "executions": history,
+    })))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RetryMode {
+    CurrentSaved,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetryExecutionRequest {
+    mode: RetryMode,
+}
+
+/// Retry a recent failure from the beginning, using the explicitly selected
+/// current saved canvas. Historical payloads/credentials are never replayed.
+async fn retry_execution(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(claims): axum::Extension<Claims>,
+    Path((flow_id, execution_id)): Path<(Uuid, Uuid)>,
+    Json(RetryExecutionRequest {
+        mode: RetryMode::CurrentSaved,
+    }): Json<RetryExecutionRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let stored = state.storage.get_flow_for_user(flow_id, claims.sub).await?;
+    let previous = state
+        .executions
+        .get_history(flow_id, 50)
+        .await?
+        .into_iter()
+        .find(|record| record.id == execution_id)
+        .ok_or_else(|| ApiError::not_found("Execution not found in recent history"))?;
+    if previous.status != "error" || !previous.no_trigger_payload {
+        return Err(ApiError::conflict(
+            "Only failed, input-free executions recorded with retry support can be retried",
+        ));
+    }
+    if state.storage.get_deployment(flow_id).await?.is_some() {
+        return Err(ApiError::conflict(
+            "Deployed webhook flows cannot be retried",
+        ));
+    }
+
+    let (flow, _) = canvas_to_flow(&stored, claims.sub, state.vault.as_ref()).await?;
+    if flow.nodes.iter().any(|node| {
+        let kind = node.node_type.0.as_str();
+        HOOK_NODE_TYPES.contains(&kind) || matches!(kind, "timer" | "cron-trigger" | "mqtt")
+    }) {
+        return Err(ApiError::conflict(
+            "Current saved flow has an external trigger",
+        ));
+    }
+    let trace_id = match state.engine.execute_if_idle(flow).await {
+        Ok(trace_id) => trace_id,
+        Err(z8run_core::Z8Error::FlowNotRunnable { .. }) => {
+            return Err(ApiError::conflict("The flow already has an active run"));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Json(serde_json::json!({
+        "flow_id": flow_id,
+        "retry_of": execution_id,
+        "trace_id": trace_id,
+        "mode": "current_saved",
+        "status": "running",
     })))
 }
 

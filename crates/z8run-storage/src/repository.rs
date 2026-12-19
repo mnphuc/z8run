@@ -132,13 +132,21 @@ pub struct ExecutionRecord {
     pub duration_ms: Option<u64>,
     pub error: Option<String>,
     pub node_logs: serde_json::Value,
+    /// True only for a run started without an external trigger payload.
+    #[serde(default)]
+    pub no_trigger_payload: bool,
 }
 
 /// Repository trait for execution history.
 #[async_trait::async_trait]
 pub trait ExecutionRepository: Send + Sync {
     /// Records the start of an execution.
-    async fn record_start(&self, flow_id: Uuid, trace_id: Uuid) -> Result<Uuid, StorageError>;
+    async fn record_start(
+        &self,
+        flow_id: Uuid,
+        trace_id: Uuid,
+        no_trigger_payload: bool,
+    ) -> Result<Uuid, StorageError>;
 
     /// Records the end of an execution (`completed`, `error` or `stopped`).
     /// Only a `running` execution is updated, so a late or duplicate event

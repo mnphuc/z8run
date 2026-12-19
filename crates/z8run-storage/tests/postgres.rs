@@ -185,7 +185,10 @@ async fn execution_terminal_states_and_startup_reconciliation() {
         }
     };
 
-    let stopped = pg.record_start(flow.id, Uuid::now_v7()).await.unwrap();
+    let stopped = pg
+        .record_start(flow.id, Uuid::now_v7(), true)
+        .await
+        .unwrap();
     pg.record_completion(stopped, "stopped", 5, None)
         .await
         .unwrap();
@@ -194,7 +197,10 @@ async fn execution_terminal_states_and_startup_reconciliation() {
         .unwrap();
     assert_eq!(status(stopped).await.0, "stopped", "terminal state sticks");
 
-    let stale = pg.record_start(flow.id, Uuid::now_v7()).await.unwrap();
+    let stale = pg
+        .record_start(flow.id, Uuid::now_v7(), true)
+        .await
+        .unwrap();
     let before = chrono::Utc::now() - chrono::Duration::hours(1);
     assert_eq!(pg.interrupt_running(before, "x").await.unwrap(), 0);
     let after = chrono::Utc::now() + chrono::Duration::seconds(1);

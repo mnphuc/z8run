@@ -23,8 +23,15 @@ pub fn spawn(mut events: Receiver<EngineEvent>, executions: Arc<dyn ExecutionRep
 
         loop {
             match events.recv().await {
-                Ok(EngineEvent::FlowStarted { flow_id, trace_id }) => {
-                    match executions.record_start(flow_id, trace_id).await {
+                Ok(EngineEvent::FlowStarted {
+                    flow_id,
+                    trace_id,
+                    has_trigger_payload,
+                }) => {
+                    match executions
+                        .record_start(flow_id, trace_id, !has_trigger_payload)
+                        .await
+                    {
                         Ok(execution_id) => {
                             in_flight.insert(trace_id, execution_id);
                         }

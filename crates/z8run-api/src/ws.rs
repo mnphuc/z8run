@@ -87,7 +87,9 @@ async fn ws_handler(
 /// Converts an EngineEvent to a JSON value for the frontend.
 fn event_to_json(event: &EngineEvent) -> serde_json::Value {
     match event {
-        EngineEvent::FlowStarted { flow_id, trace_id } => serde_json::json!({
+        EngineEvent::FlowStarted {
+            flow_id, trace_id, ..
+        } => serde_json::json!({
             "type": "flow_started",
             "flow_id": flow_id.to_string(),
             "trace_id": trace_id.to_string(),

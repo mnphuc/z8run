@@ -439,6 +439,23 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
         tracing::debug!("PostgreSQL migration V5 already applied");
     }
 
+    let mut tx = pool.begin().await?;
+    let applied_v6: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 6")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v6.is_none() {
+        sqlx::query(
+            "ALTER TABLE executions ADD COLUMN no_trigger_payload BOOLEAN NOT NULL DEFAULT FALSE",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (6, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
     Ok(())
 }
 
@@ -588,6 +605,24 @@ pub async fn run_sqlite_migrations(pool: &sqlx::SqlitePool) -> Result<(), Storag
     } else {
         tracing::debug!("SQLite migration V5 already applied");
     }
+
+    let mut tx = pool.begin().await?;
+    let applied_v6: Option<(i64,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 6")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v6.is_none() {
+        sqlx::query(
+            "ALTER TABLE executions ADD COLUMN no_trigger_payload BOOLEAN NOT NULL DEFAULT 0",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
 
     Ok(())
 }

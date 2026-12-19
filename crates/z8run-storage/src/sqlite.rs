@@ -375,7 +375,12 @@ impl FlowRepository for SqliteStorage {
 
 #[async_trait::async_trait]
 impl ExecutionRepository for SqliteStorage {
-    async fn record_start(&self, flow_id: Uuid, trace_id: Uuid) -> Result<Uuid, StorageError> {
+    async fn record_start(
+        &self,
+        flow_id: Uuid,
+        trace_id: Uuid,
+        no_trigger_payload: bool,
+    ) -> Result<Uuid, StorageError> {
         let id = Uuid::now_v7();
         let id_str = id.to_string();
         let flow_id_str = flow_id.to_string();
@@ -384,14 +389,15 @@ impl ExecutionRepository for SqliteStorage {
 
         sqlx::query(
             r#"
-            INSERT INTO executions (id, flow_id, trace_id, status, started_at, node_logs)
-            VALUES (?1, ?2, ?3, 'running', ?4, '{}')
+            INSERT INTO executions (id, flow_id, trace_id, status, started_at, node_logs, no_trigger_payload)
+            VALUES (?1, ?2, ?3, 'running', ?4, '{}', ?5)
             "#,
         )
         .bind(&id_str)
         .bind(&flow_id_str)
         .bind(&trace_id_str)
         .bind(&started_at)
+        .bind(no_trigger_payload)
         .execute(&self.pool)
         .await?;
 
@@ -458,10 +464,10 @@ impl ExecutionRepository for SqliteStorage {
         let flow_id_str = flow_id.to_string();
         let limit_i64 = limit as i64;
 
-        let rows: Vec<(String, String, String, String, String, Option<String>, Option<i64>, Option<String>, String)> =
+        let rows: Vec<(String, String, String, String, String, Option<String>, Option<i64>, Option<String>, String, bool)> =
             sqlx::query_as(
                 r#"
-                SELECT id, flow_id, trace_id, status, started_at, completed_at, duration_ms, error, node_logs
+                SELECT id, flow_id, trace_id, status, started_at, completed_at, duration_ms, error, node_logs, no_trigger_payload
                 FROM executions
                 WHERE flow_id = ?1
                 ORDER BY started_at DESC
@@ -494,6 +500,7 @@ impl ExecutionRepository for SqliteStorage {
                 duration_ms: row.6.map(|v| v as u64),
                 error: row.7.clone(),
                 node_logs: serde_json::from_str(&row.8).unwrap_or_default(),
+                no_trigger_payload: row.9,
             };
             records.push(record);
         }
@@ -829,7 +836,10 @@ mod tests {
         };
 
         // A terminal state is not overwritten by a later event.
-        let stopped = storage.record_start(flow.id, Uuid::now_v7()).await.unwrap();
+        let stopped = storage
+            .record_start(flow.id, Uuid::now_v7(), true)
+            .await
+            .unwrap();
         storage
             .record_completion(stopped, "stopped", 5, None)
             .await
@@ -841,7 +851,10 @@ mod tests {
         assert_eq!(status(stopped).await.0, "stopped");
 
         // Startup reconciliation closes only runs started before the cutoff.
-        let stale = storage.record_start(flow.id, Uuid::now_v7()).await.unwrap();
+        let stale = storage
+            .record_start(flow.id, Uuid::now_v7(), true)
+            .await
+            .unwrap();
         assert_eq!(
             storage
                 .interrupt_running(chrono::Utc::now() - chrono::Duration::hours(1), "x")

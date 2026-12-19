@@ -19,7 +19,11 @@ use crate::scheduler::ExecutionPlan;
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
     /// A flow started executing.
-    FlowStarted { flow_id: Uuid, trace_id: Uuid },
+    FlowStarted {
+        flow_id: Uuid,
+        trace_id: Uuid,
+        has_trigger_payload: bool,
+    },
     /// A node started processing.
     NodeStarted { flow_id: Uuid, node_id: Uuid },
     /// A node finished processing.
@@ -427,6 +431,20 @@ impl FlowEngine {
         flow: Flow,
         trigger_msg: Option<FlowMessage>,
     ) -> Z8Result<Uuid> {
+        self.execute_inner(flow, trigger_msg, false).await
+    }
+
+    /// Starts a fresh run only if the flow has no active execution.
+    pub async fn execute_if_idle(&self, flow: Flow) -> Z8Result<Uuid> {
+        self.execute_inner(flow, None, true).await
+    }
+
+    async fn execute_inner(
+        &self,
+        flow: Flow,
+        trigger_msg: Option<FlowMessage>,
+        require_idle: bool,
+    ) -> Z8Result<Uuid> {
         let trace_id = trigger_msg
             .as_ref()
             .map(|m| m.trace_id)
@@ -449,6 +467,12 @@ impl FlowEngine {
         // Register flow as active
         {
             let mut active = self.active_flows.write().await;
+            if require_idle && active.values().any(|existing| existing.flow_id == flow_id) {
+                return Err(Z8Error::FlowNotRunnable {
+                    flow_id,
+                    status: "running".to_string(),
+                });
+            }
             active.insert(
                 trace_id,
                 ActiveFlow {
@@ -462,9 +486,11 @@ impl FlowEngine {
         }
 
         // Emit startup event
-        let _ = self
-            .event_tx
-            .send(EngineEvent::FlowStarted { flow_id, trace_id });
+        let _ = self.event_tx.send(EngineEvent::FlowStarted {
+            flow_id,
+            trace_id,
+            has_trigger_payload: trigger_msg.is_some(),
+        });
 
         let engine = self.clone_refs();
         let flow_clone = flow.clone();
@@ -578,7 +604,7 @@ impl FlowEngine {
                 "Executing step"
             );
 
-            let mut handles = Vec::new();
+            let mut tasks = tokio::task::JoinSet::new();
 
             for &node_id in &step.node_ids {
                 let node = flow.find_node(node_id).ok_or(Z8Error::NodeNotFound {
@@ -608,7 +634,7 @@ impl FlowEngine {
                 let registry = self.node_registry.clone();
                 let trigger_clone = trigger_msg.cloned();
 
-                let handle = tokio::spawn(async move {
+                tasks.spawn(async move {
                     let start = std::time::Instant::now();
 
                     // First output payload, captured for the UI preview.
@@ -695,37 +721,29 @@ impl FlowEngine {
                     Ok::<(), Z8Error>(())
                 });
 
-                handles.push(handle);
             }
 
-            // Wait for all nodes in the step to complete, honoring cancellation.
-            // If `stop()` cancels mid-step, abort the in-flight node tasks so
-            // their external calls / DB queries are not driven any further and
-            // return promptly without scheduling the remaining steps.
-            let mut idx = 0;
-            while idx < handles.len() {
-                let awaited = tokio::select! {
+            // Drain this step before scheduling the next. If any node fails,
+            // abort and join its siblings before reporting the run as failed,
+            // so a retry cannot overlap detached work from this step.
+            while !tasks.is_empty() {
+                tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => None,
-                    res = &mut handles[idx] => Some(res),
-                };
-                match awaited {
-                    // Cancellation requested: abort every node task in this step
-                    // (including any not yet awaited) and stop driving the flow.
-                    None => {
-                        for h in &handles {
-                            h.abort();
-                        }
-                        warn!(
-                            flow_id = %flow.id,
-                            "Flow cancelled; aborting in-flight node tasks"
-                        );
+                    _ = cancel.cancelled() => {
+                        tasks.shutdown().await;
                         return Ok(());
                     }
-                    Some(Ok(Ok(()))) => idx += 1,
-                    Some(Ok(Err(e))) => return Err(e),
-                    Some(Err(e)) => {
-                        return Err(Z8Error::Internal(format!("Task panicked: {}", e)));
+                    result = tasks.join_next() => match result {
+                        Some(Ok(Ok(()))) => {}
+                        Some(Ok(Err(error))) => {
+                            tasks.shutdown().await;
+                            return Err(error);
+                        }
+                        Some(Err(error)) => {
+                            tasks.shutdown().await;
+                            return Err(Z8Error::Internal(format!("Task panicked: {}", error)));
+                        }
+                        None => break,
                     }
                 }
             }
@@ -892,6 +910,86 @@ mod tests {
             !engine.active_flow_ids().await.contains(&flow_id),
             "active_flow_ids still reports a completed flow"
         );
+    }
+
+    #[derive(Clone)]
+    struct StepFailureProbe {
+        entered: Arc<tokio::sync::Notify>,
+        cleanup: Arc<AtomicBool>,
+        fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl NodeExecutorFactory for StepFailureProbe {
+        async fn create(&self, _: serde_json::Value) -> Z8Result<Box<dyn NodeExecutor>> {
+            Ok(Box::new(self.clone()))
+        }
+
+        fn node_type(&self) -> &str {
+            if self.fails {
+                "failure-probe"
+            } else {
+                "pending-probe"
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl NodeExecutor for StepFailureProbe {
+        async fn process(&self, _: FlowMessage) -> Z8Result<Vec<FlowMessage>> {
+            if self.fails {
+                self.entered.notified().await;
+                return Err(Z8Error::Internal("intentional test failure".into()));
+            }
+            struct MarkCleanup<'a>(&'a AtomicBool);
+            impl Drop for MarkCleanup<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _cleanup = MarkCleanup(&self.cleanup);
+            self.entered.notify_one();
+            std::future::pending().await
+        }
+
+        async fn configure(&mut self, _: serde_json::Value) -> Z8Result<()> {
+            Ok(())
+        }
+        async fn validate(&self) -> Z8Result<()> {
+            Ok(())
+        }
+        fn node_type(&self) -> &str {
+            NodeExecutorFactory::node_type(self)
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_step_joins_cancelled_siblings_before_reporting_failure() {
+        let engine = FlowEngine::new();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let cleanup = Arc::new(AtomicBool::new(false));
+        for fails in [true, false] {
+            engine
+                .register_node_type(Arc::new(StepFailureProbe {
+                    entered: entered.clone(),
+                    cleanup: cleanup.clone(),
+                    fails,
+                }))
+                .await;
+        }
+        let mut flow = Flow::new("Concurrent step");
+        flow.add_node(Node::new("Failure", "failure-probe"));
+        flow.add_node(Node::new("Pending", "pending-probe"));
+        let mut events = engine.subscribe_events();
+        let trace = engine.execute(flow).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(events.recv().await.unwrap(), EngineEvent::FlowError { trace_id, .. } if trace == trace_id) {
+                    assert!(cleanup.load(std::sync::atomic::Ordering::SeqCst), "failed before pending sibling was cancelled");
+                    break;
+                }
+            }
+        }).await.expect("no flow failure with concurrent pending sibling");
     }
 
     /// FUNC-004: the cancellation primitive must wake a driver already awaiting

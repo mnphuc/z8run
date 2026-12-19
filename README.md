@@ -313,6 +313,14 @@ outbound (egress) policy for flows, database node limits and webhook limits.
 | `DELETE` | `/api/v1/flows/{id}` | Delete a flow |
 | `POST` | `/api/v1/flows/{id}/start` | Start flow execution |
 | `POST` | `/api/v1/flows/{id}/stop` | Stop flow execution |
+| `POST` | `/api/v1/flows/{id}/executions/{execution_id}/retry` | Rerun a recent failed execution using the current saved flow |
+
+Retry requires the flow owner's session and a JSON body of
+`{"mode":"current_saved"}`. It starts a new execution from the beginning,
+without the old input or a historical revision. Review any side effects before
+retrying. It rejects successful, stopped, legacy and externally triggered
+runs, current webhook/scheduled flows, and retries while the flow is active.
+
 
 ### WebSocket
 

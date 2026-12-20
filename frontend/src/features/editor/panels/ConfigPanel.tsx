@@ -314,7 +314,7 @@ function SmartConfigField({
   }
 
   // Method dropdown for HTTP nodes
-  if (fieldKey === "method") {
+  if (fieldKey === "method" && nodeType !== "webhook-trigger") {
     return (
       <select
         name={fieldKey}
@@ -2014,6 +2014,7 @@ function SmartConfigField({
         <option value="PUT">PUT</option>
         <option value="PATCH">PATCH</option>
         <option value="DELETE">DELETE</option>
+        <option value="HEAD">HEAD</option>
       </select>
     );
   }
@@ -2657,7 +2658,7 @@ function FacebookWebhookCallback({
           >
             Copy callback URL
           </button>
-          {copyStatus && <p role="status">{copyStatus}</p>}
+          {copyStatus && <output>{copyStatus}</output>}
         </>
       )}
       <p>

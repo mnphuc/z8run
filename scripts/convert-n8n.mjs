@@ -88,16 +88,28 @@ function convertRawEditFields(node, method) {
     return projectionNode(compileFixedProjection(p.jsonOutput, "Edit Fields JSON mode"));
   }
 
+  if (p.jsonOutput.includes("{{")) fail("Edit Fields JSON contains an expression.");
   let body;
-  try { body = JSON.parse(p.jsonOutput, (key, value) => {
-    if (jsReservedKeys.includes(key)) fail("Edit Fields JSON contains an unsupported key.");
-    if (typeof value === "number" && !Number.isFinite(value)) fail("Edit Fields JSON requires finite numbers.");
-    return value;
-  }); } catch {
-    fail("Edit Fields requires a valid literal JSON object with finite numbers and no reserved keys.");
+  try { body = JSON.parse(p.jsonOutput); } catch {
+    fail("Edit Fields requires a valid literal JSON object.");
   }
   if (!isObject(body) || !Object.keys(body).every((key) => /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(key))) {
     fail("Edit Fields requires a literal JSON object with simple top-level field names.");
+  }
+  const pending = [[body, 0]];
+  while (pending.length) {
+    const [value, depth] = pending.pop();
+    if (depth > 32) fail("Edit Fields JSON supports at most 32 nesting levels.");
+    if (typeof value === "string" && !value.isWellFormed()) fail("Edit Fields JSON requires valid Unicode.");
+    if (typeof value === "number" && !Number.isFinite(value)) fail("Edit Fields JSON requires finite numbers.");
+    if (isObject(value) || Array.isArray(value)) {
+      for (const [key, child] of Object.entries(value)) {
+        if (jsReservedKeys.includes(key)) fail("Edit Fields JSON contains a reserved key.");
+        if (!key.isWellFormed()) fail("Edit Fields JSON requires valid Unicode keys.");
+        if (key.includes("{{")) fail("Edit Fields JSON contains an expression in a key.");
+        pending.push([child, depth + 1]);
+      }
+    }
   }
   validateStatic(body, "Edit Fields JSON");
   return { type: "function", icon: "Code", config: { outputValue: body }, outputs: [output] };

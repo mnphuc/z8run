@@ -243,7 +243,8 @@ authentication-header masking are outside the supported subset:
 - Edit Fields 3.5 **JSON** mode also accepts a literal JSON object with simple
   top-level keys and nested JSON values. It replaces the input, preserving
   arrays, nulls, and empty strings; dotted top-level paths, non-finite
-  numbers, expressions, and retained fields are not supported.
+  numbers, expressions, and retained fields are not supported. Literal JSON
+  is limited to 16384 characters and 32 nesting levels.
 - A POST webhook → Edit Fields 3.5 **JSON** mode → **First Incoming Item**
   can select up to eight body fields into unique flat keys. Each entry uses
   a fixed lookup and an explicit null fallback, for example

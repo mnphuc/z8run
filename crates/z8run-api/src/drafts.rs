@@ -12,8 +12,8 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use z8run_core::{
     flow::Flow,
@@ -46,6 +46,41 @@ enum Operation {
     Keep,
     Literal { value: Value },
     Extract { path: String },
+    MapFields { mappings: Vec<DraftMapping> },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DraftMapping {
+    from: String,
+    to: String,
+}
+
+fn safe_path(path: &str) -> bool {
+    path.len() <= 128 && path.split('.').all(small_id)
+}
+
+fn safe_mappings(mappings: &[DraftMapping]) -> bool {
+    let mut outputs = BTreeSet::new();
+    let prefix = |a: &str, b: &str| b.strip_prefix(a).is_some_and(|rest| rest.starts_with('.'));
+    (1..=8).contains(&mappings.len())
+        && mappings.iter().enumerate().all(|(i, mapping)| {
+            safe_path(&mapping.from)
+                // Numeric array indexes must not have aliases such as 00 or 01.
+                && !mapping.from.split('.').any(|part| {
+                    part.len() > 1 && part.starts_with('0')
+                        && part.bytes().all(|b| b.is_ascii_digit())
+                })
+                && small_id(&mapping.to)
+                && !matches!(mapping.to.as_str(), "__proto__" | "prototype" | "constructor")
+                && outputs.insert(mapping.to.as_str())
+                // Do not duplicate a source subtree, even under different output names.
+                && !mappings[..i].iter().any(|prior| {
+                    prior.from == mapping.from
+                        || prefix(&prior.from, &mapping.from)
+                        || prefix(&mapping.from, &prior.from)
+                })
+        })
 }
 
 #[derive(Deserialize, Serialize)]
@@ -83,11 +118,14 @@ impl Operation {
             Self::Literal { value } if safe_literal(value) && value.to_string().len() <= 4096 => {
                 Ok(("function", "Code", json!({"outputValue":value})))
             }
-            Self::Extract { path }
-                if !path.is_empty() && path.len() <= 128 && path.split('.').all(small_id) =>
-            {
+            Self::Extract { path } if safe_path(path) => {
                 Ok(("json", "Braces", json!({"action":"extract","path":path})))
             }
+            Self::MapFields { mappings } if safe_mappings(mappings) => Ok((
+                "mapper",
+                "ArrowRightLeft",
+                json!({"mappings":mappings,"passThrough":false}),
+            )),
             _ => Err(ApiError::bad_request("Unsupported draft configuration")),
         }
     }
@@ -289,6 +327,12 @@ fn prior_node(node: &Value) -> Option<(&'static str, PriorNode)> {
             "extract",
             Operation::Extract {
                 path: cfg.get("path")?.as_str()?.to_string(),
+            },
+        ),
+        "mapper" if cfg.len() == 2 && cfg.get("passThrough")?.as_bool() == Some(false) => (
+            "map_fields",
+            Operation::MapFields {
+                mappings: serde_json::from_value(cfg.get("mappings")?.clone()).ok()?,
             },
         ),
         _ => return None,

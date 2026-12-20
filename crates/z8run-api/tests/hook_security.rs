@@ -908,6 +908,192 @@ async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedMode
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+async fn check_ai_field_mapping_execution(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    alice: &str,
+) {
+    use z8run_core::engine::EngineEvent;
+    let flow = create_flow(app, alice, vec![], vec![]).await;
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    let base = format!("/api/v1/flows/{flow}");
+    let review_path = format!("{base}/drafts/generate");
+    let apply_path = format!("{base}/drafts/apply");
+    let request_model = |saved: Value, intent: &str| {
+        json!({
+            "base_updated_at":saved["updated_at"], "intent":intent,
+            "instruction":"Select public customer fields from a sample; use short keys",
+            "allow_model_request":true,
+        })
+    };
+    let (_, empty) = send(app, "GET", &base, Some(alice), None).await;
+    let source = json!({"id":"source","label":"Sample","operation":{"kind":"literal",
+        "value":{"customer":{"display":"An","id":9,"internal":"do-not-include"},"other":"discard"}}});
+    let mapper = |mappings: Value| {
+        json!({
+            "id":"select","label":"Field mapping","operation":{"kind":"map_fields","mappings":mappings}
+        })
+    };
+    let draft = |mapping: Value| {
+        json!({
+            "nodes":[source.clone(),mapper(mapping)],
+            "edges":[{"source":"source","target":"select"}],
+        })
+    };
+    for rejected in [
+        json!([{"from":"customer","to":"customer"},{"from":"customer.id","to":"id"}]),
+        json!([{"from":"customer.id","to":"key"},{"from":"customer.display","to":"key"}]),
+        json!([{"from":"customer.id","to":"__proto__"}]),
+        json!([{"from":"customer.id","to":"nested.id"}]),
+        json!([{"from":"customer.id","to":"id","default":"vault:fixture"}]),
+        json!([{"from":"items.00","to":"id"}]),
+    ] {
+        model.push(draft(rejected));
+        assert_eq!(
+            send(
+                app,
+                "POST",
+                &review_path,
+                Some(alice),
+                Some(request_model(empty.clone(), "create"))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    model.push(draft(json!([
+        {"from":"customer.display","to":"name"},
+        {"from":"customer.id","to":"id"},
+        {"from":"customer.missing","to":"missing"},
+    ])));
+    let (status, preview) = send(
+        app,
+        "POST",
+        &review_path,
+        Some(alice),
+        Some(request_model(empty, "create")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["canvas_nodes"][1]["data"]["type"], "mapper");
+    let approve = |preview: Value, confirmed: bool| {
+        json!({
+            "review_id":preview["review_id"], "proposal":preview["proposal"], "confirmed":confirmed
+        })
+    };
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(alice),
+            Some(approve(preview.clone(), false))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(alice),
+            Some(approve(preview, true))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(state
+        .executions
+        .get_history(flow_id, 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let run = |expected: Value, end_node: &'static str| {
+        let mut events = state.engine.subscribe_events();
+        let flow = &flow;
+        async move {
+            let (status, started) = deploy(app, alice, flow).await;
+            assert_eq!(status, StatusCode::OK, "{started}");
+            let end =
+                uuid::Uuid::parse_str(started["node_map"][end_node].as_str().unwrap()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    if let EngineEvent::NodeCompleted {
+                        flow_id: recorded_flow,
+                        node_id,
+                        output_preview,
+                        ..
+                    } = events.recv().await.unwrap()
+                    {
+                        if recorded_flow == flow_id && node_id == end {
+                            assert_eq!(output_preview, Some(expected));
+                            break;
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("Reviewed flow must produce an actual engine result");
+            assert_eq!(
+                await_execution(app, alice, flow, &started["trace_id"]).await["status"],
+                "completed"
+            );
+        }
+    };
+    run(json!({"name":"An","id":9}), "select").await;
+
+    let (_, saved) = send(app, "GET", &base, Some(alice), None).await;
+    model.push(json!({"nodes":[
+        {"id":"n1","label":"ignored","operation":{"kind":"keep"}},
+        {"id":"n2","label":"ignored","operation":{"kind":"keep"}},
+        {"id":"new-tail","label":"Only the name","operation":{"kind":"extract","path":"name"}}
+    ],"edges":[{"source":"n1","target":"n2"},{"source":"n2","target":"new-tail"}]}));
+    let (status, repaired) = send(
+        app,
+        "POST",
+        &review_path,
+        Some(alice),
+        Some(request_model(saved, "repair")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{repaired}");
+    assert_eq!(
+        model.calls.lock().unwrap().last().unwrap().1,
+        Some(
+            json!({"nodes":[{"id":"n1","kind":"literal"},{"id":"n2","kind":"map_fields"}],
+            "edges":[{"source":"n1","target":"n2"}]})
+        )
+    );
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(alice),
+            Some(approve(repaired, true))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        state
+            .executions
+            .get_history(flow_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    run(json!("An"), "new-tail").await;
+}
+
 async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(app, alice, vec![
         trigger("hook", "/saved", json!({})), http_out("reply", 201),
@@ -956,6 +1142,7 @@ async fn hook_and_flow_ownership_security() {
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;
+    check_ai_field_mapping_execution(&app, &state, &model, &alice).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

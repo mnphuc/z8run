@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use serde_json::{json, Value};
 use z8run_core::egress::{EgressClient, EgressPolicy};
 
-const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, and {\"kind\":\"extract\",\"path\":\"field.subfield\"}. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
+const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, {\"kind\":\"extract\",\"path\":\"field.subfield\"}, or {\"kind\":\"map_fields\",\"mappings\":[{\"from\":\"field.subfield\",\"to\":\"output_key\"}]}. A map_fields operation selects and renames only its 1 to 8 fields, with distinct flat output keys and non-overlapping source paths. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]

@@ -446,9 +446,12 @@ and requires the current `updated_at` from the flow detail as its
 or runs a flow.
 
 A proposal contains `nodes` with `id`, `label` and an `operation`
-(`{"kind":"pass"}`, `{"kind":"literal","value":...}`, or
-`{"kind":"extract","path":"field.subfield"}`) and `edges` with
-`source` and `target` node IDs. Unknown operations, vault references,
+(`{"kind":"pass"}`, `{"kind":"literal","value":...}`,
+`{"kind":"extract","path":"field.subfield"}`, or
+`{"kind":"map_fields","mappings":[{"from":"customer.name","to":"name"}]}`)
+and `edges` with `source` and `target` node IDs. Field mapping selects up
+to eight non-overlapping input paths, renames them to unique flat keys, and
+omits missing fields and all unmapped data. Unknown operations, vault references,
 invalid edges, cycles and stale drafts are rejected. Only the new canvas and
 changed node IDs/edge counts are returned, not replaced credentials or old
 configs. After review, the owner can send the `proposal` and `review_id` from

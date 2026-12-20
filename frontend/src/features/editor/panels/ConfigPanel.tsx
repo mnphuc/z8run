@@ -20,6 +20,8 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useState } from "react";
+import { useParams } from "react-router-dom";
 import { NodeTestPanel } from "./NodeTestPanel";
 
 const STATUS_BADGES: Record<
@@ -178,6 +180,8 @@ function renderRegistryField(
           onChange={(v) => onChange(v)}
           placeholder={desc.placeholder}
           suggestedKeyName={desc.suggestedKeyName}
+          vaultOnly={desc.vaultOnly}
+          label={desc.vaultOnly ? "Facebook Page access token" : undefined}
         />
       );
     default: {
@@ -1979,6 +1983,13 @@ function SmartConfigField({
 
   // --- WEBHOOK TRIGGER ---
   if (fieldKey === "method" && nodeType === "webhook-trigger") {
+    if (allConfig?.authType === "facebook-page") {
+      return (
+        <p className="text-xs text-slate-300">
+          GET to verify, POST to receive events
+        </p>
+      );
+    }
     return (
       <select
         name={fieldKey}
@@ -2015,20 +2026,55 @@ function SmartConfigField({
   if (fieldKey === "authType" && nodeType === "webhook-trigger") {
     return (
       <select
+        aria-label="Webhook authentication"
         name={fieldKey}
         value={String(value ?? "none")}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          const next = e.target.value;
+          if (next === "facebook-page") {
+            onBatchConfigChange?.({
+              authType: next,
+              method: "POST",
+              authToken: "",
+              facebookVerifyToken: "",
+              facebookPageId: "",
+            });
+          } else if (allConfig?.authType === "facebook-page") {
+            onBatchConfigChange?.({
+              authType: next,
+              authToken: "",
+              facebookVerifyToken: "",
+              facebookPageId: "",
+            });
+          } else {
+            onChange(next);
+          }
+        }}
         className={selectClass}
       >
         <option value="none">None</option>
         <option value="bearer">Bearer Token</option>
         <option value="basic">Basic Auth</option>
         <option value="hmac">HMAC Signature</option>
+        <option value="facebook-page">Facebook Page</option>
       </select>
     );
   }
   if (fieldKey === "authToken" && nodeType === "webhook-trigger") {
     const authType = String(allConfig?.authType ?? "none");
+    if (authType === "facebook-page") {
+      return (
+        <VaultCredentialField
+          key="facebook-app-secret"
+          value={String(value ?? "")}
+          onChange={onChange}
+          vaultOnly
+          excludedRef={String(allConfig?.facebookVerifyToken ?? "")}
+          suggestedKeyName="facebook-app-secret"
+          label="Meta App Secret"
+        />
+      );
+    }
     if (authType === "none") {
       return (
         <span className="text-[10px] text-slate-500 italic">
@@ -2047,6 +2093,33 @@ function SmartConfigField({
         onChange={(v) => onChange(v)}
         placeholder={placeholders[authType] ?? "Auth token"}
         suggestedKeyName={`webhook-${authType}-token`}
+      />
+    );
+  }
+  if (fieldKey === "facebookPageId" && nodeType === "webhook-trigger") {
+    return (
+      <input
+        name={fieldKey}
+        aria-label="Facebook Page ID"
+        inputMode="numeric"
+        maxLength={32}
+        value={String(value ?? "")}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Numeric Page ID"
+        className={inputClass}
+      />
+    );
+  }
+  if (fieldKey === "facebookVerifyToken" && nodeType === "webhook-trigger") {
+    return (
+      <VaultCredentialField
+        key="facebook-verify-token"
+        value={String(value ?? "")}
+        onChange={onChange}
+        vaultOnly
+        excludedRef={String(allConfig?.authToken ?? "")}
+        suggestedKeyName="facebook-webhook-verify-token"
+        label="Facebook Verification Token"
       />
     );
   }
@@ -2352,9 +2425,15 @@ function hasSmartField(key: string, nodeType: string): boolean {
     (nodeType === "loop" && ["field", "itemExpression"].includes(key)) ||
     (nodeType === "cron-trigger" && ["cron", "timezone"].includes(key)) ||
     (nodeType === "webhook-trigger" &&
-      ["method", "path", "authType", "authToken", "responseMode"].includes(
-        key,
-      )) ||
+      [
+        "method",
+        "path",
+        "authType",
+        "authToken",
+        "facebookPageId",
+        "facebookVerifyToken",
+        "responseMode",
+      ].includes(key)) ||
     (nodeType === "sanitize" &&
       ["fields", "strategy", "detectPatterns", "patterns"].includes(key)) ||
     (nodeType === "mapper" && ["mappings", "passThrough"].includes(key))
@@ -2502,6 +2581,83 @@ function SwitchRulesEditor({
   );
 }
 
+function FacebookWebhookCallback({
+  config,
+}: { config: Record<string, unknown> }) {
+  const { id: flowId } = useParams<{ id: string }>();
+  const [copyStatus, setCopyStatus] = useState("");
+  const subpath = String(config.path ?? "")
+    .trim()
+    .replace(/^\/+/, "");
+  const safePath =
+    !subpath ||
+    subpath
+      .split("/")
+      .every(
+        (part) =>
+          /^[a-zA-Z0-9._~-]+$/.test(part) && part !== "." && part !== "..",
+      );
+  const path =
+    flowId && safePath ? `/hook/${encodeURIComponent(flowId)}/${subpath}` : "";
+  const url = path ? `${window.location.origin}${path}` : "";
+  const isVaultRef = (value: unknown) =>
+    typeof value === "string" && /^vault:[a-zA-Z0-9_.-]{1,128}$/.test(value);
+  const configurationPresent =
+    config.method === "POST" &&
+    /^[0-9]{1,32}$/.test(String(config.facebookPageId ?? "")) &&
+    isVaultRef(config.authToken) &&
+    isVaultRef(config.facebookVerifyToken) &&
+    config.authToken !== config.facebookVerifyToken;
+  const copyCallback = async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopyStatus("Copied callback URL");
+    } catch {
+      setCopyStatus("Select and copy the callback URL manually.");
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-md border border-slate-700 p-2 text-[11px] text-slate-400">
+      <p>
+        {configurationPresent
+          ? "Configuration entered. Save and publish the flow before verifying in Meta."
+          : "Enter a numeric Page ID and choose two different Vault credentials before publishing."}
+      </p>
+      {!safePath && (
+        <p role="alert">
+          Use a callback path with simple URL segments, for example
+          /facebook-page.
+        </p>
+      )}
+      {url && (
+        <>
+          <label htmlFor="facebook-callback-url">Published callback URL</label>
+          <input
+            id="facebook-callback-url"
+            readOnly
+            value={url}
+            className={inputClass}
+          />
+          <button
+            type="button"
+            onClick={() => void copyCallback()}
+            className="text-z8-400 hover:underline"
+          >
+            Copy callback URL
+          </button>
+          {copyStatus && <p role="status">{copyStatus}</p>}
+        </>
+      )}
+      <p>
+        Meta needs a public HTTPS URL, the same verification token, and a Page
+        app subscription to feed or messages. This form does not connect to Meta
+        or check the subscription.
+      </p>
+    </div>
+  );
+}
+
 export function ConfigPanel() {
   const selectedNodeId = useUIStore((s) => s.selectedNodeId);
   const configPanelOpen = useUIStore((s) => s.configPanelOpen);
@@ -2529,6 +2685,17 @@ export function ConfigPanel() {
       commentId: "",
       recipientId: "",
       message: "",
+      ...config,
+    };
+  }
+  const isFacebookWebhook =
+    nodeType === "webhook-trigger" && config.authType === "facebook-page";
+  if (isFacebookWebhook) {
+    config = {
+      method: "POST",
+      authToken: "",
+      facebookPageId: "",
+      facebookVerifyToken: "",
       ...config,
     };
   }
@@ -2640,6 +2807,14 @@ export function ConfigPanel() {
                   return null;
                 }
 
+                if (
+                  nodeType === "webhook-trigger" &&
+                  !isFacebookWebhook &&
+                  ["facebookPageId", "facebookVerifyToken"].includes(key)
+                ) {
+                  return null;
+                }
+
                 if (nodeType === "facebook-pages") {
                   const actionsByField: Record<string, string[]> = {
                     limit: ["listPublishedPosts", "listComments"],
@@ -2696,6 +2871,7 @@ export function ConfigPanel() {
                     </label>
                     {hasSmartField(key, nodeType) ? (
                       <SmartConfigField
+                        key={`${selectedNodeId}-${key}`}
                         fieldKey={key}
                         value={value}
                         nodeType={nodeType}
@@ -2784,6 +2960,9 @@ export function ConfigPanel() {
                   </div>
                 );
               })}
+              {isFacebookWebhook && (
+                <FacebookWebhookCallback key={selectedNodeId} config={config} />
+              )}
             </div>
           </div>
         )}

@@ -23,6 +23,9 @@ interface VaultCredentialFieldProps {
   placeholder?: string;
   /** Label hint for the vault key (e.g. "openai-api-key") */
   suggestedKeyName?: string;
+  vaultOnly?: boolean;
+  excludedRef?: string;
+  label?: string;
 }
 
 type Mode = "vault" | "manual";
@@ -32,9 +35,14 @@ export function VaultCredentialField({
   onChange,
   placeholder = "Enter value or select from Vault",
   suggestedKeyName = "",
+  vaultOnly = false,
+  excludedRef,
+  label,
 }: VaultCredentialFieldProps) {
   const isVaultRef = value.startsWith("vault:");
-  const [mode, setMode] = useState<Mode>(isVaultRef ? "vault" : "manual");
+  const [mode, setMode] = useState<Mode>(
+    vaultOnly || isVaultRef ? "vault" : "manual",
+  );
   const {
     keys: vaultKeys,
     loading,
@@ -52,18 +60,25 @@ export function VaultCredentialField({
   const selectedKey = isVaultRef ? value.slice(6) : "";
 
   useEffect(() => {
-    if (mode === "vault") {
+    if (vaultOnly || mode === "vault") {
       fetchKeys();
     }
-  }, [mode, fetchKeys]);
+  }, [mode, vaultOnly, fetchKeys]);
 
   const selectVaultKey = (key: string) => {
+    if (`vault:${key}` === excludedRef) return;
     onChange(`vault:${key}`);
     setShowDropdown(false);
   };
 
+  const newRef = `vault:${newKeyName.trim()}`;
+  const nameUnavailable =
+    newRef === excludedRef ||
+    (vaultOnly &&
+      (!/^vault:[a-zA-Z0-9_.-]{1,128}$/.test(newRef) ||
+        vaultKeys.includes(newKeyName.trim())));
   const saveNewKey = async () => {
-    if (!newKeyName.trim() || !newKeyValue.trim()) return;
+    if (!newKeyName.trim() || !newKeyValue.trim() || nameUnavailable) return;
     setSaving(true);
     try {
       await vaultApi.store(newKeyName.trim(), newKeyValue.trim());
@@ -95,7 +110,7 @@ export function VaultCredentialField({
   return (
     <div className="space-y-1.5">
       {/* Mode toggle */}
-      <div className="flex items-center gap-1">
+      <div className={vaultOnly ? "hidden" : "flex items-center gap-1"}>
         <button
           type="button"
           onClick={switchToVault}
@@ -121,12 +136,17 @@ export function VaultCredentialField({
         </button>
       </div>
 
-      {mode === "vault" ? (
+      {vaultOnly || mode === "vault" ? (
         <div className="relative">
           {/* Selected vault key display */}
           <button
             type="button"
-            onClick={() => setShowDropdown(!showDropdown)}
+            onClick={() => {
+              if (!showDropdown) void fetchKeys();
+              setShowDropdown(!showDropdown);
+            }}
+            aria-label={label}
+            aria-expanded={showDropdown}
             className={`${inputClass} flex items-center justify-between cursor-pointer text-left`}
           >
             <span className={selectedKey ? "text-amber-400" : "text-slate-500"}>
@@ -154,24 +174,26 @@ export function VaultCredentialField({
                   No credentials stored yet
                 </div>
               )}
-              {vaultKeys.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => selectVaultKey(key)}
-                  className="w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700
+              {vaultKeys
+                .filter((key) => `vault:${key}` !== excludedRef)
+                .map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => selectVaultKey(key)}
+                    className="w-full px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-700
                     flex items-center gap-2 transition-colors"
-                >
-                  <KeyRound size={10} className="text-amber-400 shrink-0" />
-                  <span className="truncate font-mono">{key}</span>
-                  {selectedKey === key && (
-                    <Check
-                      size={10}
-                      className="text-emerald-400 ml-auto shrink-0"
-                    />
-                  )}
-                </button>
-              ))}
+                  >
+                    <KeyRound size={10} className="text-amber-400 shrink-0" />
+                    <span className="truncate font-mono">{key}</span>
+                    {selectedKey === key && (
+                      <Check
+                        size={10}
+                        className="text-emerald-400 ml-auto shrink-0"
+                      />
+                    )}
+                  </button>
+                ))}
 
               {/* Create new credential */}
               <div className="border-t border-slate-700">
@@ -215,12 +237,22 @@ export function VaultCredentialField({
                         Generate
                       </button>
                     </div>
+                    {vaultOnly && newKeyName.trim() && nameUnavailable && (
+                      <p className="text-[10px] text-amber-400">
+                        Choose a new key name using letters, numbers, dots,
+                        dashes or underscores.
+                      </p>
+                    )}
                     <div className="flex gap-1">
                       <button
                         type="button"
                         onClick={saveNewKey}
                         disabled={
-                          saving || !newKeyName.trim() || !newKeyValue.trim()
+                          saving ||
+                          !newKeyName.trim() ||
+                          !newKeyValue.trim() ||
+                          nameUnavailable ||
+                          (vaultOnly && loading)
                         }
                         className="flex-1 px-2 py-1 bg-z8-600 hover:bg-z8-500 text-white text-[10px]
                           font-medium rounded transition-colors disabled:opacity-40 flex items-center justify-center gap-1"
@@ -271,7 +303,7 @@ export function VaultCredentialField({
       )}
 
       {/* Hint */}
-      {mode === "vault" && (
+      {(vaultOnly || mode === "vault") && (
         <div className="text-[9px] text-slate-600">
           Credentials are encrypted with AES-256-GCM. Resolved at execution
           time.

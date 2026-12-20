@@ -1,4 +1,4 @@
-# Facebook Page Webhook (API-configured)
+# Facebook Page Webhook
 
 This opt-in mode of a published Webhook receives **text** Messenger messages and
 new text comments on the configured Page. It does not subscribe the Meta app for
@@ -6,7 +6,11 @@ you, validate access on a live Page, or publish replies.
 
 1. In the flow owner's Vault, create separate values for the Meta App Secret
    and the callback's verification token. Keep both out of the exported flow.
-2. Set this Webhook's configuration (through flow import/update API):
+2. In the editor, open a **Webhook Trigger**, choose **Facebook Page** under
+   **Auth Type**, enter the numeric Page ID, and choose the **Meta App Secret**
+   and **Facebook Verification Token** from Vault. The editor selects POST for
+   receiving events and shows the URL to copy. For flow import/update via API,
+   the equivalent configuration is:
 
    ```json
    {
@@ -42,8 +46,7 @@ already occurred. This mode has no durable cross-request deduplication: enforce
 application-level idempotency on `(page_id, kind, event_id)` before writing data
 or sending a reply. Do not log callback query strings at a reverse proxy because
 they may contain the verification token. Use an isolated test Page before any
-live adoption. The editor's specialized config UI and live app setup are outside
-this API slice.
+live adoption. The editor does not configure or verify the app in Meta.
 
 ```sh
 cargo test --locked -p z8run-api --lib facebook_hook

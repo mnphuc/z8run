@@ -35,6 +35,10 @@ it("creates a text-ID Facebook Pages node with Vault guidance and no URL overrid
   });
   expect(node.outputs.map((output) => output.id)).toEqual(["output", "error"]);
   expect(lookupField(node.type, "pageId")?.type).toBe("text");
-  expect(lookupField(node.type, "token")?.placeholder).toMatch(/^vault:/);
+  expect(lookupField(node.type, "token")).toMatchObject({
+    type: "vault",
+    vaultOnly: true,
+    suggestedKeyName: "facebook-page-token",
+  });
   expect(lookupField(node.type, "timeout")?.max).toBe(15000);
 });

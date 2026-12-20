@@ -38,6 +38,8 @@ export interface FieldDescriptor {
   language?: string;
   /** For vault fields: suggested key name template (supports {provider} token) */
   suggestedKeyName?: string;
+  /** Require a Vault reference rather than raw input. */
+  vaultOnly?: boolean;
   /** For checkboxes: description text */
   checkboxLabel?: string;
   /** Hint text shown below the input */
@@ -168,10 +170,9 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     hint: "Empty reads reply_text from the input. Running this action sends or publishes the text.",
   },
   "facebook-pages:token": {
-    type: "text",
-    placeholder: "vault:facebook-page",
-    hint: "Required Vault reference to a Facebook Page access token.",
-    mono: true,
+    type: "vault",
+    suggestedKeyName: "facebook-page-token",
+    vaultOnly: true,
   },
   "facebook-pages:timeout": {
     type: "number-unit",

@@ -15,21 +15,51 @@ const browser = await chromium.launch({
 
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
-  const fixture = syntheticGraph();
+  const testFilter = process.argv.includes("--filter-array");
+  const fixture = testFilter ? {
+    nodes: [
+      { id: "source", label: "Sample orders", operation: {
+        kind: "literal", value: '[{"id":"A001","status":"paid"},{"id":"A002","status":"Paid"}]',
+      } },
+      { id: "decode", label: "Decode JSON", operation: { kind: "parse_json" } },
+      { id: "filter", label: "Only paid orders", operation: {
+        kind: "filter_array_eq", path: "status", equals: "paid",
+      } },
+      { id: "encode", label: "Result as JSON text", operation: { kind: "stringify_json" } },
+    ],
+    edges: [{ source: "source", target: "decode" }, { source: "decode", target: "filter" },
+      { source: "filter", target: "encode" }],
+  } : syntheticGraph();
   const repair = {
     nodes: [...fixture.nodes, {
       id: "tail", label: "Final JSON text", operation: { kind: "stringify_json" },
     }],
-    edges: [...fixture.edges, { source: "decode", target: "tail" }],
+    edges: [...fixture.edges, { source: testFilter ? "encode" : "decode", target: "tail" }],
   };
   const renderCanvas = (graph) => ({
-    canvas_nodes: graph.nodes.map((node, index) => ({
-      id: node.id, type: "z8node", position: { x: index * 220, y: 10 }, data: {
-        type: "json", label: node.label, config: node.operation.kind === "extract"
-          ? { action: "extract", path: node.operation.path }
-          : { action: node.operation.kind === "parse_json" ? "parse" : "stringify" },
-      },
-    })),
+    canvas_nodes: graph.nodes.map((node, index) => {
+      const { operation } = node;
+      let type = "json";
+      let config;
+      switch (operation.kind) {
+        case "literal":
+          type = "function";
+          config = { outputValue: operation.value };
+          break;
+        case "filter_array_eq":
+        case "extract": {
+          const { kind: action, ...fields } = operation;
+          config = { action, ...fields };
+          break;
+        }
+        default:
+          config = { action: operation.kind === "parse_json" ? "parse" : "stringify" };
+      }
+      return {
+        id: node.id, type: "z8node", position: { x: index * 220, y: 10 },
+        data: { type, label: node.label, config },
+      };
+    }),
     canvas_edges: graph.edges.map((edge, index) => ({
       id: `edge-${index}`, ...edge, sourceHandle: "output", targetHandle: "input",
     })),
@@ -63,7 +93,7 @@ try {
         review_id: "a".repeat(64), proposal: { base_updated_at: saved.updated_at, ...graph },
         changes: input.intent === "repair"
           ? { added_nodes: ["tail"], updated_nodes: [], removed_nodes: [], added_edges: 1, removed_edges: 0 }
-          : { added_nodes: ["read", "encode", "decode"], updated_nodes: [], removed_nodes: [], added_edges: 2, removed_edges: 0 },
+          : { added_nodes: fixture.nodes.map(({ id }) => id), updated_nodes: [], removed_nodes: [], added_edges: fixture.edges.length, removed_edges: 0 },
         ...renderCanvas(graph),
       };
       return route.fulfill({ json: lastPreview });
@@ -106,8 +136,11 @@ try {
     await dialog.waitFor({ state: "hidden" });
   };
 
-  await useDraft("create", "Encode then decode the safe fixture", "parse_json");
+  await useDraft("create", testFilter
+    ? "Parse the sample list, keep only paid orders, and encode the result"
+    : "Encode then decode the safe fixture", testFilter ? "filter_array_eq" : "parse_json");
   await page.getByText("Decode JSON", { exact: true }).waitFor();
+  if (testFilter) await page.getByText("Only paid orders", { exact: true }).waitFor();
   assert.equal(saves, 1);
   assert.equal(starts, 0);
   await useDraft("repair", "Append final JSON text", "Final JSON text");

@@ -383,6 +383,7 @@ function SmartConfigField({
         <option value="parse">Parse (string → object)</option>
         <option value="stringify">Stringify (object → string)</option>
         <option value="extract">Extract (dot-notation path)</option>
+        <option value="filter_array_eq">Filter array (exact text match)</option>
       </select>
     );
   }
@@ -2522,6 +2523,9 @@ export function ConfigPanel() {
   } else if (nodeType === "facebook-pages") {
     // Existing Facebook nodes did not store action or limit.
     config = { action: "getPage", limit: 10, ...config };
+  }
+  if (nodeType === "json" && config.action === "filter_array_eq") {
+    config = { path: "", equals: "", ...config };
   }
   const inputs = data.inputs ?? [];
   const outputs = data.outputs ?? [];

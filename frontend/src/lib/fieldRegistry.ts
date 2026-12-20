@@ -297,7 +297,13 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
       { value: "parse", label: "Parse (string → object)" },
       { value: "stringify", label: "Stringify (object → string)" },
       { value: "extract", label: "Extract (dot-notation path)" },
+      { value: "filter_array_eq", label: "Filter array (exact text match)" },
     ],
+  },
+
+  "json:equals": {
+    type: "text",
+    hint: "Case-sensitive text. Rows without the field do not match.",
   },
 
   // ─── CSV ───────────────────────────────────────────────────────

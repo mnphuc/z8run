@@ -1758,6 +1758,205 @@ async fn check_reviewed_ai_array_filter(
     );
 }
 
+async fn check_vietnamese_business_acceptance(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    owner: &str,
+) {
+    use z8run_core::engine::EngineEvent;
+    let suite: Value =
+        serde_json::from_str(include_str!("../../../scripts/fixtures/ai-orders-vi.json")).unwrap();
+
+    // A model double supplies candidate behavior, not language-understanding evidence.
+    // Two candidate layouts have disjoint IDs and different step counts.
+    // The last run is a valid draft that deliberately fails the business requirement.
+    for (index, outcome) in [true, true, false].into_iter().enumerate() {
+        let case = &suite["cases"][index % 2];
+        let rows = &case["rows"];
+        let expected = Value::Array(
+            case["expectedIndices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| rows[i.as_u64().unwrap() as usize].clone())
+                .collect(),
+        );
+        let flow = create_flow(app, owner, vec![], vec![]).await;
+        let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+        let path = format!("/api/v1/flows/{flow}");
+        let generate_path = format!("{path}/drafts/generate");
+        let (_, original) = send(app, "GET", &path, Some(owner), None).await;
+        let instruction = format!(
+            "{}\nDữ liệu mẫu: {}",
+            suite["instruction"].as_str().unwrap(),
+            rows
+        );
+        let mut input = json!({"base_updated_at":original["updated_at"], "intent":"create",
+            "instruction":instruction, "allow_model_request":false});
+
+        if index == 0 {
+            let calls = model.calls.lock().unwrap().len();
+            assert_eq!(
+                send(
+                    app,
+                    "POST",
+                    &generate_path,
+                    Some(owner),
+                    Some(input.clone())
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                model.calls.lock().unwrap().len(),
+                calls,
+                "no model contact without consent"
+            );
+            input["allow_model_request"] = json!(true);
+            // No scripted response models an unusable provider response; this
+            // is a different outcome from receiving an unsupported operation.
+            assert_eq!(
+                send(
+                    app,
+                    "POST",
+                    &generate_path,
+                    Some(owner),
+                    Some(input.clone())
+                )
+                .await
+                .0,
+                StatusCode::BAD_GATEWAY
+            );
+            model.push(json!({"nodes":[{"id":"prohibited","label":"Not local",
+                "operation":{"kind":"http_request"}}],"edges":[]}));
+            assert_eq!(
+                send(
+                    app,
+                    "POST",
+                    &generate_path,
+                    Some(owner),
+                    Some(input.clone())
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        input["allow_model_request"] = json!(true);
+        let filter = json!({"kind":"filter_array_eq","path":"status","equals":"paid"});
+        let returned = match index {
+            0 => json!({"nodes":[
+              {"id":"du-lieu","label":"Dữ liệu mẫu","operation":{"kind":"literal","value":rows.to_string()}},
+              {"id":"giai-ma","label":"Đọc JSON","operation":{"kind":"parse_json"}},
+              {"id":"giu-don","label":"Chỉ giữ đơn đã trả","operation":filter},
+              {"id":"xuat","label":"Trả JSON","operation":{"kind":"stringify_json"}}
+            ], "edges":[{"source":"du-lieu","target":"giai-ma"},{"source":"giai-ma","target":"giu-don"},
+                         {"source":"giu-don","target":"xuat"}]}),
+            1 => json!({"nodes":[
+              {"id":"mau","label":"Danh sách mẫu","operation":{"kind":"literal","value":rows}},
+              {"id":"ket-qua","label":"Kết quả","operation":filter}
+            ], "edges":[{"source":"mau","target":"ket-qua"}]}),
+            _ => json!({"nodes":[
+              {"id":"sai","label":"Sai yêu cầu","operation":{"kind":"literal","value":rows}}
+            ], "edges":[]}),
+        };
+        model.push(returned);
+        let (status, preview) = send(app, "POST", &generate_path, Some(owner), Some(input)).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert!(preview["requires_review"] == true);
+        let sent = model.calls.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            sent,
+            (instruction, None),
+            "new drafts receive the business prompt and sample only"
+        );
+        let (_, unchanged) = send(app, "GET", &path, Some(owner), None).await;
+        assert_eq!(unchanged["updated_at"], original["updated_at"]);
+        assert_eq!(unchanged["deployed"], false);
+        assert!(state
+            .executions
+            .get_history(flow_id, 50)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let apply = format!("{path}/drafts/apply");
+        let mut approval = json!({"confirmed":false,
+            "review_id":preview["review_id"],"proposal":preview["proposal"]});
+        assert_eq!(
+            send(app, "POST", &apply, Some(owner), Some(approval.clone()))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        approval["confirmed"] = json!(true);
+        let (status, saved) = send(app, "POST", &apply, Some(owner), Some(approval)).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["published"], false);
+        assert!(state
+            .executions
+            .get_history(flow_id, 50)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let edges = preview["canvas_edges"].as_array().unwrap();
+        let sinks = preview["canvas_nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|node| !edges.iter().any(|edge| edge["source"] == node["id"]))
+            .collect::<Vec<_>>();
+        assert_eq!(sinks.len(), 1, "one business result is required");
+        let terminal_id = sinks[0]["id"].as_str().unwrap();
+        let mut events = state.engine.subscribe_events();
+        let (status, started) = deploy(app, owner, &flow).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(started["status"], "running");
+        let terminal =
+            uuid::Uuid::parse_str(started["node_map"][terminal_id].as_str().unwrap()).unwrap();
+        let trace = uuid::Uuid::parse_str(started["trace_id"].as_str().unwrap()).unwrap();
+        let actual = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut result = None;
+            loop {
+                match events.recv().await.unwrap() {
+                    EngineEvent::NodeCompleted {
+                        flow_id: work,
+                        node_id,
+                        output_preview,
+                        ..
+                    } if work == flow_id && node_id == terminal => result = output_preview,
+                    EngineEvent::FlowCompleted { trace_id, .. } if trace == trace_id => {
+                        break result
+                    }
+                    EngineEvent::FlowError {
+                        trace_id, error, ..
+                    } if trace == trace_id => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let decoded = actual
+            .as_str()
+            .map(|text| serde_json::from_str::<Value>(text).unwrap())
+            .unwrap_or(actual);
+        assert_eq!(
+            decoded == expected,
+            outcome,
+            "score by expected terminal output, not draft or node names"
+        );
+        assert_eq!(
+            await_execution(app, owner, &flow, &started["trace_id"]).await["status"],
+            "completed"
+        );
+    }
+}
+
 async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(app, alice, vec![
         trigger("hook", "/saved", json!({})), http_out("reply", 201),
@@ -1812,6 +2011,7 @@ async fn hook_and_flow_ownership_security() {
     check_ai_field_mapping_execution(&app, &state, &model, &alice).await;
     check_ai_json_text_round_trip(&app, &state, &model, &alice).await;
     check_reviewed_ai_array_filter(&app, &state, &model, &alice).await;
+    check_vietnamese_business_acceptance(&app, &state, &model, &alice).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

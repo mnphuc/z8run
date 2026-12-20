@@ -55,3 +55,48 @@ fields do not match. Non-array or oversized input fails instead of producing
 an output. The operation has no network, tool, code or credential fields.
 The existing opt-in live-provider smoke remains restricted to its separate
 exact three-node fixture; it does not auto-run a provider's filter proposal.
+
+## Vietnamese business-prompt acceptance, separate from the echo probe
+
+First use the existing exact echo probe for endpoint compatibility. The
+current adapter calls a Chat Completions-compatible endpoint, sends legacy
+`max_tokens` and JSON object mode, and expects `finish_reason: "stop"`. Some
+models do not support that option set; for example the [OpenAI Chat
+Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+documents legacy `max_tokens` as incompatible with o-series models. A gateway
+error or unusable reply (HTTP 502) does not grade a model's Vietnamese
+understanding. HTTP 400 means the proposal failed validation, not that a task
+was executed. Neither parameter name nor gateway behavior is changed here.
+
+Run this separate **preview-only** mode, if you deliberately want to send the
+two synthetic order samples and the Vietnamese instructions to a preflighted
+provider configured in your existing shell:
+
+```sh
+node scripts/smoke-ai-draft-provider.mjs ./target/debug/z8run --live-provider --vietnamese-preview
+```
+
+It starts its own isolated loopback z8run and uses a temporary SQLite store.
+It never sends a graph to echo, scores graph names, prints the model response,
+saves, starts or publishes anything. It refuses `--run-exact-fixture` in
+Vietnamese mode. A pass only means two accepted, review-required drafts.
+To evaluate a real provider's task quality later, use the same prompts from
+`scripts/fixtures/ai-orders-vi.json` in a disposable editor, inspect the entire
+local-only proposal, explicitly approve saving, then separately Start. Check
+the actual terminal result: the mixed case retains A101 and A105 unchanged in
+that order; the no-match case returns an empty array. Record rejected,
+unsupported, or incorrect proposals separately. A provider's proposal
+should not be automatically applied or run by this probe.
+
+Without a provider account, run:
+
+```sh
+node --test scripts/smoke-ai-draft-provider.test.mjs
+cargo test --locked -p z8run-api --test hook_security
+```
+
+The Rust acceptance uses the real API and execution engine with a model
+double, tests both successful outcomes including no matches, and verifies
+that a structurally valid wrong proposal can run yet fail the outcome check.
+A successful local test does not prove that any live model understands the
+request or can derive the correct workflow.

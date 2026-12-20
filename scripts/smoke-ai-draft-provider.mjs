@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
-const allowedFlags = new Set(["--live-provider", "--run-exact-fixture"]);
+const allowedFlags = new Set(["--live-provider", "--run-exact-fixture", "--vietnamese-preview"]);
 const runTimeoutMs = 8_000;
 
 class CheckFailure extends Error {}
@@ -73,6 +73,21 @@ export function isExactFixture(preview, revision) {
   );
 }
 
+// Do not send the local grader, expected rows, or a pre-written workflow.
+export function vietnameseInstruction(fixture, index) {
+  return `${fixture.instruction}\nDữ liệu mẫu: ${JSON.stringify(fixture.cases[index].rows)}`;
+}
+
+export function vietnamesePreviewFailure(status) {
+  if (status === 502) {
+    return "Provider did not return usable content (HTTP 502). Check endpoint, authorization, JSON mode and max_tokens compatibility before judging task quality.";
+  }
+  if (status === 400) {
+    return "Provider proposal did not pass draft validation (HTTP 400). No task outcome was evaluated.";
+  }
+  return `Vietnamese preview could not be verified (HTTP ${status}). No task outcome was evaluated.`;
+}
+
 function modelEnvironment() {
   let endpoint;
   try {
@@ -129,7 +144,13 @@ async function run(args) {
   const [binary, ...flags] = args;
   check(binary && flags.includes("--live-provider") && new Set(flags).size === flags.length
     && flags.every((flag) => allowedFlags.has(flag)),
-    "Usage: node scripts/smoke-ai-draft-provider.mjs /path/to/z8run --live-provider [--run-exact-fixture]");
+    "Usage: node scripts/smoke-ai-draft-provider.mjs /path/to/z8run --live-provider [--run-exact-fixture | --vietnamese-preview]");
+  const vietnamesePreview = flags.includes("--vietnamese-preview");
+  check(!vietnamesePreview || !flags.includes("--run-exact-fixture"),
+    "The Vietnamese probe is preview-only and cannot be combined with --run-exact-fixture.");
+  const vnFixture = vietnamesePreview
+    ? JSON.parse(await readFile(new URL("./fixtures/ai-orders-vi.json", import.meta.url), "utf8"))
+    : null;
   check(typeof WebSocket === "function", "Use Node.js 22 or newer.");
   const model = modelEnvironment();
   const port = await freePort();
@@ -182,6 +203,27 @@ async function run(args) {
     const path = `/api/v1/flows/${id}`;
     const original = await (await request(path)).json();
     check(typeof original.updated_at === "string", "Saved workflow revision was not returned.");
+    const history = async () => (await (await request(`${path}/executions`)).json()).executions;
+    if (vietnamesePreview) {
+      for (const index of vnFixture.cases.keys()) {
+        const res = await request(`${path}/drafts/generate`, {
+          base_updated_at: original.updated_at, intent: "create",
+          instruction: vietnameseInstruction(vnFixture, index), allow_model_request: true,
+        }, 27000);
+        check(res.ok, vietnamesePreviewFailure(res.status));
+        const preview = await res.json();
+        check(preview.mode === "preview" && preview.requires_review === true
+            && preview.base_updated_at === original.updated_at && /^[a-f0-9]{64}$/.test(preview.review_id ?? ""),
+          "Expected a validated, review-required Vietnamese preview for the original revision.");
+        const unchanged = await (await request(path)).json();
+        check(unchanged.updated_at === original.updated_at && unchanged.deployed === false
+            && (await history())?.length === 0,
+          "Vietnamese preview unexpectedly changed, published or ran the workflow.");
+        console.log(`Vietnamese case ${index + 1}: review-required preview accepted; task outcome not evaluated.`);
+      }
+      console.log("Preview only: no draft applied, published or started.");
+      return;
+    }
     const instruction = `Return these exact nodes and edges, preserving IDs, labels, operation names, actions and path: ${JSON.stringify(syntheticGraph())}`;
     const res = await request(`${path}/drafts/generate`, {
       base_updated_at: original.updated_at, intent: "create", instruction, allow_model_request: true,
@@ -192,7 +234,6 @@ async function run(args) {
         && preview.base_updated_at === original.updated_at && /^[a-f0-9]{64}$/.test(preview.review_id ?? ""),
       "Expected a validated, review-required preview for the original revision.");
     const unchanged = await (await request(path)).json();
-    const history = async () => (await (await request(`${path}/executions`)).json()).executions;
     check(unchanged.updated_at === original.updated_at && (await history())?.length === 0,
       "Preview unexpectedly changed or ran the workflow.");
     const exact = isExactFixture(preview, original.updated_at);

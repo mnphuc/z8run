@@ -1,0 +1,15 @@
+{
+  "instruction": "Từ dữ liệu đơn hàng mẫu dưới đây, hãy dựng quy trình xử lý cục bộ. Chỉ giữ đơn có trạng thái thanh toán đúng bằng chuỗi chữ thường \"paid\". Bỏ qua đơn thiếu trạng thái hoặc có trạng thái không phải chuỗi. Giữ nguyên cả bản ghi và thứ tự ban đầu. Trả danh sách dưới dạng JSON; nếu không có đơn phù hợp thì trả mảng rỗng. Không gọi dịch vụ bên ngoài.",
+  "cases": [
+    {
+      "case": "mixed",
+      "rows": [{"order":"A101","status":"paid"},{"order":"A102","status":"Paid"},{"order":"A103"},{"order":"A104","status":true},{"order":"A105","status":"paid"}],
+      "expectedIndices": [0, 4]
+    },
+    {
+      "case": "no-matches",
+      "rows": [{"order":"B201","status":"PAID"},{"order":"B202","status":0},{"order":"B203"},{"order":"B204","status":"pending"}],
+      "expectedIndices": []
+    }
+  ]
+}

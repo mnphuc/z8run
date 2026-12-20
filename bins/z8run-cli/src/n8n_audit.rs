@@ -3,14 +3,9 @@
 //! Candidates are leads for migration, not a promise that a node can be imported
 //! or that the resulting workflow will behave the same.
 
-use anyhow::{Result, bail};
-use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs::File,
-    io::Read as _,
-    path::Path,
-};
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, fs::File, io::Read as _, path::Path};
 
 const MAX_EXPORT_BYTES: usize = 16 * 1024 * 1024;
 
@@ -61,11 +56,10 @@ fn audit_workflow(workflow: &Value, ordinal: usize) -> Result<Value> {
     let mut node_reports = Vec::with_capacity(nodes.len());
     for (index, node) in nodes.iter().enumerate() {
         let j = index + 1;
-        let Some(node_type) = node
-            .get("type")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim_matches(|c: char| c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace())).is_empty())
-        else {
+        let Some(node_type) = node.get("type").and_then(Value::as_str).filter(|s| {
+            !s.trim_matches(|c: char| c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace()))
+                .is_empty()
+        }) else {
             bail!("Workflow #{ordinal}, node #{j}: missing node type.");
         };
         let candidate = candidate(node_type);
@@ -107,7 +101,10 @@ fn audit_workflow(workflow: &Value, ordinal: usize) -> Result<Value> {
     if expressions {
         blockers.push("expressions-to-review");
     }
-    if connection_types.iter().any(|edge_type| *edge_type != "main") {
+    if connection_types
+        .iter()
+        .any(|edge_type| *edge_type != "main")
+    {
         blockers.push("non-main-connections");
     }
     if nonempty_object(workflow.get("settings")) {
@@ -126,7 +123,9 @@ fn audit_workflow(workflow: &Value, ordinal: usize) -> Result<Value> {
 /// Creates the former n8n audit script's JSON-compatible migration inventory.
 /// Never evaluates workflow expressions or reads credential values for output.
 pub fn audit_n8n_export(input: &Value) -> Result<Value> {
-    let workflows = input.as_array().map_or(std::slice::from_ref(input), Vec::as_slice);
+    let workflows = input
+        .as_array()
+        .map_or(std::slice::from_ref(input), Vec::as_slice);
     if workflows.is_empty() {
         bail!("Expected at least one n8n workflow.");
     }
@@ -223,7 +222,8 @@ mod tests {
                 {"type":"n8n-nodes-base.filter", "parameters":"=value"}
             ],
             "connections":{}, "settings":[{"id":"ignored"}]
-        })).unwrap();
+        }))
+        .unwrap();
         let nodes = report[0]["nodes"].as_array().unwrap();
         assert_eq!(nodes[0]["hasExpressions"], false);
         assert_eq!(nodes[0]["disabled"], false);
@@ -240,10 +240,14 @@ mod tests {
             {"nodes": [],"connections": {"A": {"main": [[]], "\u{E000}": null},
                                          "B": {"main": [[]], "\u{10000}": null}}},
             {"nodes":[{"type":"n8n-nodes-base.scheduleTrigger"}],"connections":{}}
-        ])).unwrap();
+        ]))
+        .unwrap();
         assert_eq!(report[0]["workflow"], 1);
         assert_eq!(report[1]["workflow"], 2);
-        assert_eq!(report[0]["connectionTypes"], json!(["main", "\u{10000}", "\u{E000}"]));
+        assert_eq!(
+            report[0]["connectionTypes"],
+            json!(["main", "\u{10000}", "\u{E000}"])
+        );
         assert_eq!(report[1]["nodes"][0]["candidate"], "cron-trigger");
     }
 
@@ -251,9 +255,18 @@ mod tests {
     fn malformed_reports_do_not_echo_untrusted_values() {
         for (input, expected) in [
             (json!([]), "Expected at least one n8n workflow."),
-            (json!([{"nodes":[],"connections":{}}, "private-value"]), "Workflow #2: expected nodes and connections."),
-            (json!({"nodes":[{"type":" \u{FEFF}"}],"connections":{}}), "Workflow #1, node #1: missing node type."),
-            (json!({"nodes":[],"connections":{"private-value":[]}}), "Workflow #1: invalid connections."),
+            (
+                json!([{"nodes":[],"connections":{}}, "private-value"]),
+                "Workflow #2: expected nodes and connections.",
+            ),
+            (
+                json!({"nodes":[{"type":" \u{FEFF}"}],"connections":{}}),
+                "Workflow #1, node #1: missing node type.",
+            ),
+            (
+                json!({"nodes":[],"connections":{"private-value":[]}}),
+                "Workflow #1: invalid connections.",
+            ),
         ] {
             assert_eq!(audit_n8n_export(&input).unwrap_err().to_string(), expected);
         }

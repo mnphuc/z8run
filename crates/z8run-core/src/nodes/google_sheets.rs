@@ -623,7 +623,7 @@ mod tests {
         }
         assert_eq!(requests.await.unwrap().len(), 2);
         for ranges in [
-            vec!["A1"; 9].join("\n"),
+            ["A1"; 9].join("\n"),
             format!("{}\n{}", "X".repeat(1024), "X".repeat(1024)),
             "A1\n{{B1}}".into(),
         ] {

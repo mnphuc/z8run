@@ -31,7 +31,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
-config = { workspace = true }
 dotenvy = { workspace = true }
 rand = { workspace = true }
 chrono = { workspace = true }

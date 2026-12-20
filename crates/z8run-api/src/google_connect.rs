@@ -155,10 +155,25 @@ struct FixedExchange {
     client: EgressClient,
 }
 
+fn matches_fixed_token_uri(uri: &axum::http::Uri) -> bool {
+    // Keep the original serialized-URI comparison case-sensitive, including the
+    // authority; http::Uri's string equality is more permissive.
+    let Some((scheme, endpoint)) = TOKEN_URL.split_once("://") else {
+        return false;
+    };
+    let Some((authority, path)) = endpoint.split_once('/') else {
+        return false;
+    };
+    uri.scheme_str() == Some(scheme)
+        && uri.authority().map(axum::http::uri::Authority::as_str) == Some(authority)
+        && uri.path().strip_prefix('/') == Some(path)
+        && uri.query().is_none()
+}
+
 #[async_trait::async_trait]
 impl Exchange for FixedExchange {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ExchangeError> {
-        if request.method() != Method::POST || request.uri().to_string() != TOKEN_URL {
+        if request.method() != Method::POST || !matches_fixed_token_uri(request.uri()) {
             return Err(ExchangeError);
         }
         let (parts, body) = request.into_parts();

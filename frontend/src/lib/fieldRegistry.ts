@@ -171,6 +171,41 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "google-sheets:spreadsheetId": {
+    type: "text",
+    placeholder: "Spreadsheet ID (not a URL)",
+    mono: true,
+  },
+  "google-sheets:range": {
+    type: "text",
+    placeholder: "Sheet1!A1:B20",
+    hint: "Use a fixed A1 or R1C1 range.",
+    mono: true,
+  },
+  "google-sheets:valueRenderOption": {
+    type: "select",
+    defaultValue: "FORMATTED_VALUE",
+    options: [
+      { value: "FORMATTED_VALUE", label: "Formatted values" },
+      { value: "UNFORMATTED_VALUE", label: "Unformatted values" },
+      { value: "FORMULA", label: "Formulas" },
+    ],
+  },
+  "google-sheets:token": {
+    type: "text",
+    placeholder: "vault:google-sheets-read",
+    hint: "Vault reference only. Do not paste the actual OAuth access token here.",
+    mono: true,
+  },
+  "google-sheets:timeout": {
+    type: "number-unit",
+    defaultValue: 5000,
+    min: 100,
+    max: 15000,
+    step: 500,
+    unit: "ms",
+  },
+
   // ─── JSON Transform ────────────────────────────────────────────
   "json:action": {
     type: "select",

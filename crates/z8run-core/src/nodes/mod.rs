@@ -18,6 +18,7 @@ pub mod embeddings;
 pub mod filter;
 pub mod function;
 pub mod github_issues;
+pub mod google_sheets;
 pub mod http_in;
 pub mod http_out;
 pub mod http_request;
@@ -74,6 +75,9 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         .register_node_type(
             Arc::new(http_request::HttpRequestNodeFactory) as Arc<dyn NodeExecutorFactory>
         )
+        .await;
+    engine
+        .register_node_type(Arc::new(google_sheets::GoogleSheetsNodeFactory))
         .await;
     engine
         .register_node_type(

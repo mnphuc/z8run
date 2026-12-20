@@ -174,6 +174,25 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     defaultConfig: { action: "parse" },
   },
   {
+    type: "google-sheets",
+    label: "Google Sheets",
+    category: "process",
+    icon: "FileSpreadsheet",
+    description: "Read a range of cells with a Google token stored in Vault",
+    inputs: [{ id: "input", name: "Input", type: "any" }],
+    outputs: [
+      { id: "output", name: "Rows", type: "object" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: {
+      spreadsheetId: "",
+      range: "",
+      valueRenderOption: "FORMATTED_VALUE",
+      token: "",
+      timeout: 5000,
+    },
+  },
+  {
     type: "http-request",
     label: "HTTP Request",
     category: "process",

@@ -309,6 +309,47 @@ async fn await_execution(app: &Router, token: &str, flow: &str, trace_id: &Value
     panic!("run {trace_id} did not finish");
 }
 
+async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
+    let reference = "vault:google-sheets-fixture";
+    let fixture_token = "sheets-fixture-token-only";
+    assert_eq!(
+        send(app, "POST", "/api/v1/vault", Some(alice),
+            Some(json!({"key":"google-sheets-fixture","value":fixture_token})))
+            .await.0,
+        StatusCode::OK
+    );
+    let node = |token| json!({"id":"sheets","data":{"type":"google-sheets",
+        "config":{"spreadsheetId":"book_123","range":"Sheet1!A1:B2","token":token}}});
+    let id = create_flow(app, alice, vec![node(reference)], vec![]).await;
+    let path = format!("/api/v1/flows/{id}");
+    assert_eq!(
+        send(app, "PUT", &path, Some(alice),
+            Some(json!({"canvas_nodes":[node(fixture_token)],"canvas_edges":[]}))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, persisted) = send(app, "GET", &path, Some(alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert!(!persisted.to_string().contains(fixture_token));
+
+    let (status, exported) = send(app, "GET", &format!("{path}/export"), Some(alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert!(!exported.to_string().contains(fixture_token));
+    let (status, imported) = send(
+        app, "POST", "/api/v1/flows/import", Some(alice), Some(exported.clone())
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imported["status"], "idle");
+    let mut invalid = exported;
+    invalid["flow"]["canvas_nodes"][0]["data"]["config"]["token"] = fixture_token.into();
+    assert_eq!(
+        send(app, "POST", "/api/v1/flows/import", Some(alice), Some(invalid)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+
 async fn check_failed_run_retry(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(
         app,
@@ -1135,6 +1176,7 @@ async fn hook_and_flow_ownership_security() {
     let (app, state, model) = test_app().await;
     let alice = register(&app, "alice").await;
     let bob = register(&app, "bob").await;
+    check_google_sheets_vault_persistence(&app, &alice).await;
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;

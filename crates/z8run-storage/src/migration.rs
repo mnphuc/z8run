@@ -332,18 +332,25 @@ CREATE INDEX IF NOT EXISTS idx_workflow_jobs_flow_id ON workflow_jobs(flow_id);
 pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> {
     tracing::info!("Checking PostgreSQL migrations...");
 
+    // Multiple worker processes may start against a fresh or upgraded
+    // database at once. Serialize schema checks and DDL until commit.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(908382416104016711::bigint)")
+        .execute(&mut *tx)
+        .await?;
+
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TIMESTAMPTZ NOT NULL
         )",
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     let applied_v1: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 1")
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
 
     if applied_v1.is_none() {
@@ -351,13 +358,13 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
         for stmt in &split_statements(PG_MIGRATION_V1) {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Migration(format!("Failed to execute: {}", e)))?;
         }
 
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (1, NOW())")
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         tracing::info!("PostgreSQL migration V1 applied successfully");
@@ -367,7 +374,7 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
     let applied_v2: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 2")
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
 
     if applied_v2.is_none() {
@@ -375,13 +382,13 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
         for stmt in &split_statements(PG_MIGRATION_V2) {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Migration(format!("Failed to execute: {}", e)))?;
         }
 
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (2, NOW())")
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         tracing::info!("PostgreSQL migration V2 applied successfully");
@@ -391,7 +398,7 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
     let applied_v3: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 3")
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
 
     if applied_v3.is_none() {
@@ -399,13 +406,13 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
         for stmt in &split_statements(PG_MIGRATION_V3) {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Migration(format!("Failed to execute: {}", e)))?;
         }
 
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (3, NOW())")
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         tracing::info!("PostgreSQL migration V3 applied successfully");
@@ -415,7 +422,7 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
     let applied_v4: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 4")
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
 
     if applied_v4.is_none() {
@@ -423,13 +430,13 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
         for stmt in &split_statements(PG_MIGRATION_V4) {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Migration(format!("Failed to execute: {}", e)))?;
         }
 
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (4, NOW())")
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         tracing::info!("PostgreSQL migration V4 applied successfully");
@@ -439,7 +446,7 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
     let applied_v5: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 5")
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
 
     if applied_v5.is_none() {
@@ -447,13 +454,13 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
 
         for stmt in &split_statements(PG_MIGRATION_V5) {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(|e| StorageError::Migration(format!("Failed to execute: {}", e)))?;
         }
 
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (5, NOW())")
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         tracing::info!("PostgreSQL migration V5 applied successfully");
@@ -461,7 +468,6 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
         tracing::debug!("PostgreSQL migration V5 already applied");
     }
 
-    let mut tx = pool.begin().await?;
     let applied_v6: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 6")
             .fetch_optional(&mut *tx)
@@ -476,9 +482,7 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
 
-    let mut tx = pool.begin().await?;
     let applied_v7: Option<(i32,)> =
         sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 7")
             .fetch_optional(&mut *tx)
@@ -488,6 +492,21 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
             sqlx::query(&statement).execute(&mut *tx).await?;
         }
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (7, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let applied_v8: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 8")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v8.is_none() {
+        sqlx::query(
+            "CREATE UNIQUE INDEX idx_workflow_jobs_one_lease_per_flow ON workflow_jobs(flow_id) WHERE state = 'leased'",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (8, NOW())")
             .execute(&mut *tx)
             .await?;
     }

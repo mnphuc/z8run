@@ -229,12 +229,18 @@ workflow validator.
 
 #### Convert a static JSON webhook
 
-This initial converter handles **only** an unauthenticated Webhook connected
-directly to Respond to Webhook with a literal JSON object. Other configurations
-are rejected instead of silently dropped.
+The converter accepts two linear, unauthenticated webhook paths:
+
+- Webhook → Respond to Webhook with a literal JSON object.
+- Webhook → [Edit Fields (Set)](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.set)
+  (3.3–3.5) → Respond to Webhook with **First Incoming Item**. Edit Fields
+  supports fixed scalar assignments to unique, simple top-level names.
+  It replaces the input; expressions, preserved input fields, type coercion,
+  JSON mode, custom options, and branches are rejected, not silently dropped.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
@@ -371,12 +377,28 @@ the job starts. The API does not store credentials or trigger payloads in jobs.
 Queued jobs survive a restart. The database atomically leases each job once,
 and the worker renews its lease while processing. An expired or ambiguous run
 becomes interrupted and is **not** automatically rerun. Review possible side
-effects before submitting a new job. Job states and execution history are
-separate; this is not a multi-server worker deployment mode.
+effects before submitting a new job.
+
+For a shared PostgreSQL database, run a single HTTP process with
+`Z8_MANUAL_QUEUE=api` and separate `z8run serve` processes with
+`Z8_MANUAL_QUEUE=worker`. Each worker runs at most one queued job at a time
+and does not bind an HTTP port. Use the same PostgreSQL URL, vault/JWT secrets
+and execution configuration (including plugins and egress policy). Stop
+legacy worker processes before switching all processes to the new version.
+SQLite continues to support only the local `Z8_MANUAL_QUEUE=1` mode.
+
+PostgreSQL serializes leases for queued jobs of the same workflow. The job's
+completion and history are fenced by the lease, and restarting the API
+does not interrupt a live queued worker. Worker death, lease expiration and
+ambiguous completion do not replay the job. This does not guarantee
+exactly-once effects, or coordinate direct Start requests, webhooks, or
+scheduled workflows across API replicas.
 
 To exercise the API and worker in a disposable local server:
 ```sh
 node scripts/smoke-manual-queue.mjs ./target/debug/z8run
+# Linux/macOS; Z8_TEST_POSTGRES_URL must name a disposable loopback *_test DB.
+node scripts/smoke-distributed-manual-queue.mjs ./target/debug/z8run
 ```
 
 ### Authenticated HTTP requests and page collection

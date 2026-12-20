@@ -6,7 +6,9 @@ import test from "node:test";
 import { convertN8nExport } from "./convert-n8n.mjs";
 
 const fixture = new URL("./fixtures/n8n-webhook.json", import.meta.url);
+const editFieldsFixture = new URL("./fixtures/n8n-webhook-edit-fields.json", import.meta.url);
 const example = () => JSON.parse(readFileSync(fixture, "utf8"));
+const editFieldsExample = () => JSON.parse(readFileSync(editFieldsFixture, "utf8"));
 
 test("converts a static webhook into a connected z8run canvas", () => {
   const result = convertN8nExport(example());
@@ -39,9 +41,53 @@ test("rejects expressions, vault references, changed auth, and unsupported conne
   }
 });
 
-test("CLI emits exactly the import document", () => {
+test("converts fixed Edit Fields and preserves JSON types and response status", () => {
+  for (const version of [3.3, 3.4, 3.5]) {
+    const w = editFieldsExample();
+    w.nodes[1].typeVersion = version;
+    const { canvas_nodes: nodes, canvas_edges: edges } = convertN8nExport(w).flow;
+    assert.deepEqual(nodes.map((node) => node.data.type), ["webhook-trigger", "function", "http-out"]);
+    assert.equal(nodes[1].data.label, "Edit Fields");
+    assert.deepEqual(nodes[1].data.config.outputValue, { service: "migration", count: 3, active: false });
+    assert.equal(nodes[2].data.config.statusCode, 202);
+    assert.deepEqual(edges.map(({ source, target }) => [source, target]),
+      [[nodes[0].id, nodes[1].id], [nodes[1].id, nodes[2].id]]);
+  }
+});
+
+test("rejects Edit Fields semantics that cannot be preserved", () => {
+  const assignments = (w) => w.nodes[1].parameters.assignments.assignments;
+  const cases = [
+    [(w) => { assignments(w)[0].value = "={{ $json.body.secret }}"; }, /expression/],
+    [(w) => { assignments(w)[0].value = "vault:not-a-real-secret"; }, /vault reference/],
+    [(w) => { assignments(w)[1].value = "3"; }, /without coercion/],
+    [(w) => { assignments(w)[2].value = null; }, /without coercion/],
+    [(w) => { assignments(w)[0].value = ""; }, /without coercion/],
+    [(w) => { assignments(w)[0].name = "service.name"; }, /field names/],
+    [(w) => { assignments(w)[0].name = "__proto__"; }, /field names/],
+    [(w) => { assignments(w)[0].name = assignments(w)[1].name; }, /field names/],
+    [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained input/],
+    [(w) => { w.nodes[1].parameters.mode = "raw"; }, /manual assignments/],
+    [(w) => { w.nodes[1].parameters.options.ignoreConversionErrors = true; }, /custom options/],
+    [(w) => { w.nodes[1].typeVersion = 3.2; }, /versions 3.3/],
+    [(w) => { w.nodes[2].parameters.respondWith = "allIncomingItems"; }, /First Incoming Item/],
+    [(w) => { w.nodes[2].parameters.responseBody = "{}"; }, /First Incoming Item/],
+    [(w) => { w.connections.Webhook.main[0][0].node = w.nodes[2].name; }, /single main connection/],
+    [(w) => { delete w.connections["Edit Fields"]; }, /linear webhook flow/],
+    [(w) => { w.connections[w.nodes[2].name] = { main: [[]] }; }, /linear webhook flow/],
+  ];
+  for (const [mutate, error] of cases) {
+    const workflow = editFieldsExample();
+    mutate(workflow);
+    assert.throws(() => convertN8nExport(workflow), error);
+  }
+});
+
+test("CLI emits exactly the import document for either slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  const result = spawnSync(process.execPath, [converter, fileURLToPath(fixture)], { encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(example()));
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample]]) {
+    const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));
+  }
 });

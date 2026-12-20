@@ -4,6 +4,11 @@ import { extractErrorMessage } from "@/lib/extractError";
 import { useFlowStore } from "@/stores/flowStore";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRef, useState } from "react";
+import { buildDraftReview } from "./draftReview";
+
+type ReviewedPreview = DraftPreview & {
+  summary: ReturnType<typeof buildDraftReview>;
+};
 
 export function DraftDialog({ flowId }: { flowId: string }) {
   const [open, setOpen] = useState(false);
@@ -11,7 +16,7 @@ export function DraftDialog({ flowId }: { flowId: string }) {
   const [intent, setIntent] = useState<"create" | "repair">("create");
   const [consent, setConsent] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const [preview, setPreview] = useState<DraftPreview>();
+  const [preview, setPreview] = useState<ReviewedPreview>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"generate" | "apply">();
   const locked = useRef(false);
@@ -47,7 +52,7 @@ export function DraftDialog({ flowId }: { flowId: string }) {
           "The proposal does not match the saved workflow revision.",
         );
       }
-      setPreview(result);
+      setPreview({ ...result, summary: buildDraftReview(saved, result) });
     } catch (err) {
       setError(await extractErrorMessage(err, "Could not generate the draft."));
     } finally {
@@ -186,22 +191,44 @@ export function DraftDialog({ flowId }: { flowId: string }) {
               <h3 className="font-semibold">Review proposed changes</h3>
               <ul className="my-2 text-sm">
                 <li>
-                  Added nodes:{" "}
-                  {preview.changes.added_nodes.join(", ") || "None"}
+                  Added nodes: {preview.summary.addedNodes.join(", ") || "None"}
                 </li>
                 <li>
                   Updated nodes:{" "}
-                  {preview.changes.updated_nodes.join(", ") || "None"}
+                  {preview.summary.updatedNodes.join(", ") || "None"}
                 </li>
                 <li>
                   Removed nodes:{" "}
-                  {preview.changes.removed_nodes.join(", ") || "None"}
+                  {preview.summary.removedNodes.join(", ") || "None"}
                 </li>
                 <li>
                   Connections: {preview.changes.added_edges} added,{" "}
                   {preview.changes.removed_edges} removed
                 </li>
               </ul>
+              {(preview.summary.addedEdges.length > 0 ||
+                preview.summary.removedEdges.length > 0) && (
+                <details className="my-2 text-sm" open>
+                  <summary className="cursor-pointer">
+                    Changed connections
+                  </summary>
+                  <ul className="ml-4 list-disc break-words">
+                    {preview.summary.addedEdges.map((edge) => (
+                      <li key={`added-${edge}`}>Added: {edge}</li>
+                    ))}
+                    {preview.summary.removedEdges.map((edge) => (
+                      <li key={`removed-${edge}`}>Removed: {edge}</li>
+                    ))}
+                  </ul>
+                  {preview.changes.removed_edges >
+                    preview.summary.removedEdges.length && (
+                    <p>
+                      Showing {preview.summary.removedEdges.length} of{" "}
+                      {preview.changes.removed_edges} removed connections.
+                    </p>
+                  )}
+                </details>
+              )}
               <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-2 text-xs">
                 {JSON.stringify(preview.proposal, null, 2)}
               </pre>

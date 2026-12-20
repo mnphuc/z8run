@@ -35,12 +35,11 @@ async fn storage() -> Option<PgStorage> {
                 .execute(&pool)
                 .await
                 .expect("reset schema");
-            PgStorage::new(&url)
-                .await
-                .expect("connect")
-                .migrate()
-                .await
-                .expect("migrate");
+            let a = PgStorage::new(&url).await.expect("connect");
+            let b = PgStorage::new(&url).await.expect("connect");
+            let (first, second) = tokio::join!(a.migrate(), b.migrate());
+            first.expect("first concurrent migration");
+            second.expect("second concurrent migration");
         })
         .await;
     Some(PgStorage::new(&url).await.expect("connect"))
@@ -221,12 +220,20 @@ async fn queue_claim_and_expiry_are_fenced() {
     pg.save_flow_with_user(&flow, owner).await.unwrap();
     let jobs = PgJobQueue(pg.pool().clone());
     let job = jobs.enqueue(flow.id, owner, "v1").await.unwrap().unwrap();
+    let next = jobs.enqueue(flow.id, owner, "v1").await.unwrap().unwrap();
     let (a, b) = tokio::join!(jobs.claim(), jobs.claim());
     let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
-    assert_eq!(claims.len(), 1);
+    assert_eq!(claims.len(), 1, "different jobs for one flow may not overlap");
     let claim = &claims[0];
-    assert_eq!(claim.id, job.id);
+    // SKIP LOCKED can choose either pending ID when claims contend.
+    assert!(claim.id == job.id || claim.id == next.id);
+    assert!(jobs.claim().await.unwrap().is_none());
     assert!(jobs.renew(claim).await.unwrap());
+    let trace = Uuid::parse_str(&claim.id).unwrap();
+    let execution = pg.record_start(flow.id, trace, true).await.unwrap();
+    pg.record_completion(execution, "completed", 1, None).await.unwrap();
+    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "running");
+
     sqlx::query("UPDATE workflow_jobs SET lease_until_ms = 0 WHERE id = $1")
         .bind(&claim.id)
         .execute(pg.pool())
@@ -234,5 +241,17 @@ async fn queue_claim_and_expiry_are_fenced() {
         .unwrap();
     assert!(!jobs.finish(claim, JobOutcome::Completed).await.unwrap());
     assert_eq!(jobs.interrupt_expired().await.unwrap(), 1);
+    assert!(!jobs.finish(claim, JobOutcome::Completed).await.unwrap());
+    assert!(!jobs.renew(claim).await.unwrap());
+    assert_eq!(jobs.get_owned(trace, owner).await.unwrap().unwrap().state, "interrupted");
+    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "stopped");
+
+    let remaining = jobs.claim().await.unwrap().unwrap();
+    assert_ne!(claim.id, remaining.id, "interrupted jobs are never replayed");
+    assert!(jobs.finish(&remaining, JobOutcome::Completed).await.unwrap());
+    let trace = Uuid::parse_str(&remaining.id).unwrap();
+    // A delayed event recorder cannot resurrect a finished job.
+    pg.record_start(flow.id, trace, true).await.unwrap();
+    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "completed");
     assert!(jobs.claim().await.unwrap().is_none());
 }

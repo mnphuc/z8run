@@ -247,6 +247,27 @@ async fn create_flow(
     })))
 }
 
+/// The connector's optional token may only be saved as a Vault reference.
+fn validate_github_issues_token(data: &serde_json::Value) -> Result<(), ApiError> {
+    let kind = data["type"].as_str().or_else(|| data["nodeType"].as_str());
+    if kind != Some("github-issues") {
+        return Ok(());
+    }
+    if let Some(token) = data["config"].get("token") {
+        if !token.as_str().is_some_and(|token| {
+            token.is_empty()
+                || token
+                    .strip_prefix("vault:")
+                    .is_some_and(|name| !name.trim().is_empty())
+        }) {
+            return Err(ApiError::bad_request(
+                "GitHub Issues: leave the token empty or use a Vault reference",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates the structural shape of a canvas payload before it is stored.
 ///
 /// Catches malformed data early with actionable errors instead of letting it
@@ -285,6 +306,7 @@ fn validate_canvas(payload: &serde_json::Value) -> Result<(), ApiError> {
                     node["id"].as_str().unwrap_or("?")
                 )));
             }
+            validate_github_issues_token(data)?;
         }
     }
 
@@ -831,6 +853,7 @@ pub(crate) async fn canvas_to_flow_with_vault(
     for canvas_node in canvas_nodes {
         let canvas_id = canvas_node["id"].as_str().unwrap_or("unknown").to_string();
         let data = &canvas_node["data"];
+        validate_github_issues_token(data)?;
 
         // Extract the node type (try "type" first, then "nodeType" for curl-created nodes)
         let node_type_str = data["type"]
@@ -1656,6 +1679,7 @@ async fn import_flow(
         "embeddings",
         "filter",
         "function",
+        "github-issues",
         "http-in",
         "http-out",
         "http-request",
@@ -1688,6 +1712,7 @@ async fn import_flow(
         let mut unknown_types: Vec<String> = Vec::new();
 
         for node in canvas_nodes {
+            validate_github_issues_token(&node["data"])?;
             let node_type = node["data"]["type"].as_str().unwrap_or("unknown");
             // VALID_NODE_TYPES covers the built-ins, which are known at compile
             // time. WASM plugins are registered at startup and cannot be in a
@@ -1786,6 +1811,25 @@ mod tests {
             "canvas_edges": [{"source": "n1", "target": "n2"}]
         });
         assert!(validate_canvas(&ok).is_ok());
+    }
+
+    #[test]
+    fn github_issues_credentials_must_be_saved_in_vault() {
+        for key in ["type", "nodeType"] {
+            for token in [json!(""), json!("vault:github-read")] {
+                let canvas = json!({"canvas_nodes":[{"id":"git","data":{
+                    (key):"github-issues","config":{"token":token}
+                }}]});
+                assert!(validate_canvas(&canvas).is_ok());
+            }
+            for token in [json!("inline-fixture"), json!("vault:"), json!(null)] {
+                let canvas = json!({"canvas_nodes":[{"id":"git","data":{
+                    (key):"github-issues","config":{"token":token}
+                }}]});
+                let result = validate_canvas(&canvas);
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

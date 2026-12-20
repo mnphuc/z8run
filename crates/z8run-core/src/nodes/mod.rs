@@ -17,6 +17,7 @@ pub mod delay;
 pub mod embeddings;
 pub mod filter;
 pub mod function;
+pub mod github_issues;
 pub mod http_in;
 pub mod http_out;
 pub mod http_request;
@@ -77,6 +78,11 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
     engine
         .register_node_type(
             Arc::new(json_transform::JsonTransformNodeFactory) as Arc<dyn NodeExecutorFactory>
+        )
+        .await;
+    engine
+        .register_node_type(
+            Arc::new(github_issues::GithubIssuesNodeFactory) as Arc<dyn NodeExecutorFactory>
         )
         .await;
     engine

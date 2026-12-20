@@ -45,21 +45,28 @@ try {
   const cookie = registered.headers.getSetCookie().find((value) => value.startsWith("z8_session="))?.split(";")[0];
   assert.ok(cookie, "Registration did not return a session cookie");
 
-  const fixture = JSON.parse(await readFile(new URL("./fixtures/n8n-webhook.json", import.meta.url), "utf8"));
-  const imported = await post("/api/v1/flows/import", convertN8nExport(fixture), cookie);
-  assert.ok(imported.ok, `Import returned ${imported.status}`);
-  const { id, status } = await imported.json();
-  assert.equal(status, "idle");
-  assert.match(id, /^[a-f\d-]{36}$/i);
-  const hookPath = `/hook/${id}/migration-check`;
-  const before = await post(hookPath, {});
-  assert.ok(!before.ok, "Import alone must not expose a webhook");
-  const started = await post(`/api/v1/flows/${id}/start`, {}, cookie);
-  assert.ok(started.ok, `Start returned ${started.status}`);
-  const response = await post(hookPath, { sample: true });
-  assert.equal(response.status, 201);
-  assert.deepEqual(await response.json(), { ok: true });
-  console.log("Converted, imported, started, and exercised a webhook in a disposable z8run server.");
+  const checks = [
+    { file: "n8n-webhook.json", path: "migration-check", httpStatus: 201, body: { ok: true } },
+    { file: "n8n-webhook-edit-fields.json", path: "migration-edit-fields", httpStatus: 202,
+      body: { service: "migration", count: 3, active: false } },
+  ];
+  for (const check of checks) {
+    const fixture = JSON.parse(await readFile(new URL(`./fixtures/${check.file}`, import.meta.url), "utf8"));
+    const imported = await post("/api/v1/flows/import", convertN8nExport(fixture), cookie);
+    assert.ok(imported.ok, `Import returned ${imported.status} for ${check.file}`);
+    const { id, status } = await imported.json();
+    assert.equal(status, "idle");
+    assert.match(id, /^[a-f\d-]{36}$/i);
+    const hookPath = `/hook/${id}/${check.path}`;
+    const before = await post(hookPath, {});
+    assert.ok(!before.ok, "Import alone must not expose a webhook");
+    const started = await post(`/api/v1/flows/${id}/start`, {}, cookie);
+    assert.ok(started.ok, `Start returned ${started.status} for ${check.file}`);
+    const response = await post(hookPath, { sample: true, service: "not-retained" });
+    assert.equal(response.status, check.httpStatus);
+    assert.deepEqual(await response.json(), check.body);
+    console.log(`Converted, imported, started, and exercised ${check.file} in a disposable z8run server.`);
+  }
 } finally {
   if (app.exitCode === null) app.kill("SIGKILL");
   try { await closed; } catch {}

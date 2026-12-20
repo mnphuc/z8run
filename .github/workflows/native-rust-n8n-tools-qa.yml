@@ -1,0 +1,50 @@
+name: Native Rust n8n tools on Windows
+
+on:
+  push:
+    branches: [dot/native-rust-n8n-tools-qa]
+    paths: [.github/workflows/native-rust-n8n-tools-qa.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: f0f2e7d2bb2e690c1370172b1a0968ded7312e47
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-native-n8n-cli
+      - name: Check both tools in the native binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked -p z8run-cli
+          if ($LASTEXITCODE -ne 0) { throw 'CLI test failed' }
+          cargo build --locked -p z8run-cli --bin z8run
+          if ($LASTEXITCODE -ne 0) { throw 'CLI build failed' }
+          $bin = (Resolve-Path 'target/debug/z8run.exe').Path
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($tool in @('node', 'nodejs', 'npm', 'npx')) {
+            if (Get-Command $tool -ErrorAction SilentlyContinue) { throw "$tool unexpectedly available on PATH" }
+          }
+          $fixtures = @(Get-ChildItem 'scripts/fixtures/n8n-webhook*.json')
+          if ($fixtures.Count -ne 9) { throw 'Unexpected fixture count' }
+          foreach ($fixture in $fixtures) {
+            $report = & $bin audit-n8n $fixture.FullName
+            if ($LASTEXITCODE -ne 0 -or $null -eq ($report | ConvertFrom-Json)) { throw "Audit failed for $($fixture.Name)" }
+            $flow = & $bin convert-n8n $fixture.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Convert failed for $($fixture.Name)" }
+            $parsed = $flow | ConvertFrom-Json
+            if ($parsed.export_format -ne 1 -or @($parsed.flow.canvas_nodes).Count -ne 3) { throw 'Unexpected converted workflow format' }
+          }
+          'Both Windows native commands processed all nine fixtures without Node/npm on PATH.'

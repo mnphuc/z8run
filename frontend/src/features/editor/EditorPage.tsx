@@ -108,18 +108,20 @@ function EditorInner() {
         editorFlowId={id}
         captureRetryRevision={captureRetryRevision}
         onConsumePin={() => setPinFor(undefined)}
+        draftAction={id && <DraftDialog key={id} flowId={id} />}
+        runOptions={
+          id && (
+            <>
+              <PinNextRun
+                flowId={id}
+                checked={captureRetryRevision}
+                onChange={(checked) => setPinFor(checked ? id : undefined)}
+              />
+              <RetryHistoryDialog key={`history-${id}`} flowId={id} />
+            </>
+          )
+        }
       />
-      {id && (
-        <div className="flex flex-wrap items-center justify-end gap-3 border-b px-3 py-1">
-          <PinNextRun
-            flowId={id}
-            checked={captureRetryRevision}
-            onChange={(checked) => setPinFor(checked ? id : undefined)}
-          />
-          <RetryHistoryDialog key={`history-${id}`} flowId={id} />
-          <DraftDialog key={id} flowId={id} />
-        </div>
-      )}
       <div className="flex flex-1 overflow-hidden">
         {sidebarOpen && <NodePalette />}
         <div className="flex-1 flex flex-col">

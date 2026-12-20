@@ -90,7 +90,7 @@ try {
   await page.getByText("Current editable name", { exact: true }).waitFor();
   const toggle = page.getByRole("checkbox", { name: "Keep revision for next run" });
   assert.equal(await toggle.isChecked(), false);
-  const ordinary = page.getByRole("button", { name: "Deploy", exact: true });
+  const ordinary = page.getByRole("button", { name: "Start workflow", exact: true });
   await ordinary.click();
   await ordinary.waitFor();
   assert.deepEqual(starts, [""]);

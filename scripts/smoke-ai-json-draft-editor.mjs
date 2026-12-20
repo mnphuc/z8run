@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { syntheticGraph } from "./smoke-ai-draft-provider.mjs";
 
@@ -41,6 +41,7 @@ try {
   const calls = [];
   let saves = 0;
   let starts = 0;
+  let publishes = false;
 
   await page.route("**/auth/session", (route) => route.fulfill({
     json: { user: { id: "fixture", email: "fixture@example.test", username: "fixture", roles: [] } },
@@ -81,6 +82,10 @@ try {
     }
     if (path.endsWith("/start")) {
       starts += 1;
+      if (publishes) {
+        return route.fulfill({ json: { flow_id: "fixture", status: "deployed", node_map: {},
+          routes: [{ method: "POST", path: "/hook/fixture" }] } });
+      }
       return route.fulfill({ json: { flow_id: "fixture", trace_id: "fixture-trace", status: "running", node_map: {} } });
     }
     return route.fulfill({ status: 404 });
@@ -106,20 +111,66 @@ try {
     await dialog.waitFor({ state: "hidden" });
   };
 
+  const draftArea = page.getByRole("region", { name: "Workflow draft" });
+  const runArea = page.getByRole("region", { name: "Run or publish workflow" });
+  const start = runArea.getByRole("button", { name: "Start workflow", exact: true });
+  await start.waitFor();
+  assert.equal(await draftArea.getByRole("button", { name: "AI draft" }).count(), 1);
+  assert.equal(await draftArea.getByRole("button", { name: "Draft saved" }).count(), 1);
+  assert.equal(await start.getAttribute("aria-describedby"), "workflow-start-help");
+  await runArea.getByText(/publishes live URLs/).waitFor();
+  const ensureHeaderFits = async () => {
+    const dimensions = await page.getByRole("banner").evaluate((element) => ({
+      content: element.scrollWidth, available: element.clientWidth,
+    }));
+    assert.ok(dimensions.content <= dimensions.available + 1, JSON.stringify(dimensions));
+  };
+  await ensureHeaderFits();
+  if (process.env.Z8_EDITOR_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.Z8_EDITOR_SCREENSHOT_DIR, "editor-desktop.png") });
+  }
+  await page.setViewportSize({ width: 360, height: 800 });
+  await ensureHeaderFits();
+  const rename = page.getByRole("button", { name: "Rename workflow: JSON draft fixture" });
+  await rename.focus();
+  await page.keyboard.press("Enter");
+  const nameField = page.getByRole("textbox", { name: "Workflow name" });
+  assert.ok(await nameField.evaluate((element) => element === document.activeElement));
+  await nameField.fill("Discard this name");
+  await page.keyboard.press("Escape");
+  assert.ok(await rename.evaluate((element) => element === document.activeElement));
+  await ai.focus();
+  assert.ok(await ai.evaluate((element) => element === document.activeElement));
+  if (process.env.Z8_EDITOR_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.Z8_EDITOR_SCREENSHOT_DIR, "editor-narrow.png") });
+  }
+
   await useDraft("create", "Encode then decode the safe fixture", "parse_json");
   await page.getByText("Decode JSON", { exact: true }).waitFor();
   assert.equal(saves, 1);
   assert.equal(starts, 0);
+  await page.setViewportSize({ width: 1200, height: 900 });
   await useDraft("repair", "Append final JSON text", "Final JSON text");
   await page.getByText("Final JSON text", { exact: true }).waitFor();
   assert.equal(saves, 2);
   assert.equal(starts, 0, "saving either draft does not start the workflow");
-  const manual = page.getByRole("button", { name: "Deploy", exact: true });
+  const manual = page.getByRole("button", { name: "Start workflow", exact: true });
   await manual.click();
   await manual.waitFor();
   assert.equal(starts, 1);
   assert.deepEqual(calls, ["create", "repair"]);
-  console.log("Chromium: opt-in create and repair, explicit review, save without execution, then manual Start passed.");
+  publishes = true;
+  saved = { ...saved, canvas_nodes: [...saved.canvas_nodes, {
+    id: "hook", type: "z8node", position: { x: 0, y: 200 },
+    data: { type: "webhook-trigger", label: "Webhook Trigger", config: { method: "POST" } },
+  }] };
+  await page.reload();
+  await page.getByText("Webhook Trigger", { exact: true }).first().waitFor();
+  await manual.click();
+  await page.getByText("Webhooks live", { exact: true }).waitFor();
+  await runArea.getByRole("button", { name: "Stop webhooks" }).waitFor();
+  assert.equal(starts, 2, "publishing still requires an explicit start");
+  console.log("Chromium (desktop and 360px): clear editor groups, opt-in create and repair, explicit review, save without execution, then explicit manual and webhook starts passed.");
 } finally {
   await browser.close();
 }

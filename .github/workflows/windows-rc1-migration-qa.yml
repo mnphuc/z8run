@@ -1,0 +1,43 @@
+name: Windows RC1 migration QA
+
+on:
+  push:
+    branches: [dot/windows-rc1-migration-qa]
+    paths: [.github/workflows/windows-rc1-migration-qa.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ef00385d9fd66d38d5eefd32f54b7217941ef402
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: z8run-windows-x86_64
+          run-id: 50617905529
+          github-token: ${{ github.token }}
+          path: trial-zip
+      - name: Verify the released archive and extract the portable binary
+        working-directory: trial-zip
+        run: |
+          sha256sum --strict --check z8run-windows-x86_64.zip.sha256
+          printf '%s *%s\n' 8fbe8d85e5d820e85ff2783fbbf8864586e2c667c5fb846375dc978fc3eb18e1 z8run-windows-x86_64.zip | sha256sum --strict --check
+          7z x z8run-windows-x86_64.zip
+      - name: Convert, import and execute webhook workflows
+        run: |
+          node --test scripts/convert-n8n.test.mjs
+          node scripts/smoke-n8n-migration.mjs ./trial-zip/z8run.exe

@@ -15,9 +15,12 @@ pub mod database;
 pub mod debug;
 pub mod delay;
 pub mod embeddings;
+pub mod facebook_pages;
 pub mod filter;
 pub mod function;
 pub mod github_issues;
+pub mod google_sheets;
+pub mod google_calendar;
 pub mod http_in;
 pub mod http_out;
 pub mod http_request;
@@ -50,6 +53,11 @@ use std::sync::Arc;
 /// Registers all built-in node types with the engine.
 pub async fn register_builtin_nodes(engine: &FlowEngine) {
     engine
+        .register_node_type(
+            Arc::new(google_calendar::GoogleCalendarNodeFactory) as Arc<dyn NodeExecutorFactory>
+        )
+        .await;
+    engine
         .register_node_type(Arc::new(debug::DebugNodeFactory) as Arc<dyn NodeExecutorFactory>)
         .await;
     engine
@@ -76,6 +84,9 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         )
         .await;
     engine
+        .register_node_type(Arc::new(google_sheets::GoogleSheetsNodeFactory))
+        .await;
+    engine
         .register_node_type(
             Arc::new(json_transform::JsonTransformNodeFactory) as Arc<dyn NodeExecutorFactory>
         )
@@ -99,6 +110,11 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         .await;
     engine
         .register_node_type(Arc::new(mqtt::MqttNodeFactory) as Arc<dyn NodeExecutorFactory>)
+        .await;
+    engine
+        .register_node_type(
+            Arc::new(facebook_pages::FacebookPagesNodeFactory) as Arc<dyn NodeExecutorFactory>
+        )
         .await;
     engine
         .register_node_type(

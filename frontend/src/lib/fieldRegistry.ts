@@ -118,6 +118,26 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "facebook-pages:pageId": {
+    type: "text",
+    placeholder: "Numeric Facebook Page ID",
+    hint: "Enter the ID as text, not a handle or URL.",
+    mono: true,
+  },
+  "facebook-pages:token": {
+    type: "text",
+    placeholder: "vault:facebook-page-read",
+    hint: "Required Vault reference to a Facebook Page access token.",
+    mono: true,
+  },
+  "facebook-pages:timeout": {
+    type: "number-unit",
+    min: 100,
+    max: 15000,
+    defaultValue: 5000,
+    unit: "ms",
+  },
+
   "github-issues:action": {
     type: "select",
     defaultValue: "list",
@@ -169,6 +189,76 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     max: 15000,
     defaultValue: 5000,
     unit: "ms",
+  },
+
+  "google-sheets:spreadsheetId": {
+    type: "text",
+    placeholder: "Spreadsheet ID (not a URL)",
+    mono: true,
+  },
+  "google-sheets:range": {
+    type: "text",
+    placeholder: "Sheet1!A1:B20",
+    hint: "Use a fixed A1 or R1C1 range.",
+    mono: true,
+  },
+  "google-sheets:valueRenderOption": {
+    type: "select",
+    defaultValue: "FORMATTED_VALUE",
+    options: [
+      { value: "FORMATTED_VALUE", label: "Formatted values" },
+      { value: "UNFORMATTED_VALUE", label: "Unformatted values" },
+      { value: "FORMULA", label: "Formulas" },
+    ],
+  },
+  "google-sheets:token": {
+    type: "text",
+    placeholder: "vault:google-sheets-read",
+    hint: "Vault reference only. Do not paste the actual OAuth access token here.",
+    mono: true,
+  },
+  "google-sheets:timeout": {
+    type: "number-unit",
+    defaultValue: 5000,
+    min: 100,
+    max: 15000,
+    step: 500,
+    unit: "ms",
+  },
+
+  "google-calendar:calendarId": {
+    type: "text",
+    placeholder: "primary",
+    hint: "Use primary or a literal Google Calendar ID, not a URL.",
+  },
+  "google-calendar:timeMin": {
+    type: "text",
+    placeholder: "2026-12-20T00:00:00Z",
+    hint: "RFC3339 with a time zone; this is the exclusive lower bound on event ends.",
+    mono: true,
+  },
+  "google-calendar:timeMax": {
+    type: "text",
+    placeholder: "2026-12-21T00:00:00Z",
+    hint: "Exclusive upper bound on event starts, up to 31 days after the lower bound.",
+    mono: true,
+  },
+  "google-calendar:pageSize": {
+    type: "number",
+    min: 1,
+    max: 100,
+    defaultValue: 50,
+  },
+  "google-calendar:pageToken": {
+    type: "text",
+    hint: "Optional nextPageToken from a previous result with the same filters.",
+    mono: true,
+  },
+  "google-calendar:token": {
+    type: "text",
+    placeholder: "vault:google-calendar-read",
+    hint: "Required before running. Store the read-only OAuth access token in Vault and enter its reference here.",
+    mono: true,
   },
 
   // ─── JSON Transform ────────────────────────────────────────────

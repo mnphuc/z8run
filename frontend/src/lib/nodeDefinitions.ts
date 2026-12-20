@@ -174,6 +174,25 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     defaultConfig: { action: "parse" },
   },
   {
+    type: "google-sheets",
+    label: "Google Sheets",
+    category: "process",
+    icon: "FileSpreadsheet",
+    description: "Read a range of cells with a Google token stored in Vault",
+    inputs: [{ id: "input", name: "Input", type: "any" }],
+    outputs: [
+      { id: "output", name: "Rows", type: "object" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: {
+      spreadsheetId: "",
+      range: "",
+      valueRenderOption: "FORMATTED_VALUE",
+      token: "",
+      timeout: 5000,
+    },
+  },
+  {
     type: "http-request",
     label: "HTTP Request",
     category: "process",
@@ -191,6 +210,19 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       bodyPath: "req.body",
       timeout: 5000,
     },
+  },
+  {
+    type: "facebook-pages",
+    label: "Facebook Pages",
+    category: "process",
+    icon: "FileText",
+    description: "Read basic information about a Facebook Page",
+    inputs: [{ id: "input", name: "Input", type: "any" }],
+    outputs: [
+      { id: "output", name: "Page", type: "object" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: { pageId: "", token: "", timeout: 5000 },
   },
   {
     type: "github-issues",
@@ -213,6 +245,26 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       issueNumber: 1,
       token: "",
       timeout: 5000,
+    },
+  },
+  {
+    type: "google-calendar",
+    label: "Google Calendar",
+    category: "process",
+    icon: "Clock",
+    description: "Read a page of calendar events in a bounded time window",
+    inputs: [{ id: "input", name: "Input", type: "any" }],
+    outputs: [
+      { id: "output", name: "Events", type: "object" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: {
+      calendarId: "primary",
+      timeMin: "",
+      timeMax: "",
+      pageSize: 50,
+      pageToken: "",
+      token: "",
     },
   },
   {

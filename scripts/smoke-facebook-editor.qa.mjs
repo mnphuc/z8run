@@ -27,13 +27,14 @@ try {
   const addVaultKey = async (label, key, secret, open = true) => {
     const menu = page.getByRole("button", { name: label, exact: true });
     if (open) await menu.click();
-    await page.getByRole("button", { name: "New credential", exact: true }).click();
-    await page.getByPlaceholder("Key name (e.g. openai-api-key)").fill(key);
-    const value = page.getByPlaceholder("Secret value", { exact: true });
+    const picker = menu.locator("..");
+    await picker.getByRole("button", { name: "New credential", exact: true }).click();
+    await picker.getByPlaceholder("Key name (e.g. openai-api-key)").fill(key);
+    const value = picker.getByPlaceholder("Secret value", { exact: true });
     assert.equal(await value.getAttribute("type"), "password");
     await value.fill(secret);
     const submitted = page.waitForResponse(r => r.url().endsWith("/api/v1/vault") && r.request().method() === "POST");
-    await page.getByRole("button", { name: "Save", exact: true }).last().click();
+    await picker.getByRole("button", { name: "Save", exact: true }).click();
     assert.ok((await submitted).ok());
     await menu.getByText(key, { exact: true }).waitFor();
   };
@@ -86,12 +87,14 @@ try {
   const auth = page.getByRole("combobox", { name: "Webhook authentication" });
   await auth.selectOption("facebook-page");
   await page.getByText("GET to verify, POST to receive events").waitFor();
+  assert.equal(await page.locator("select[name=method]").count(), 0);
   await page.getByRole("textbox", { name: "Facebook Page ID" }).fill("9221");
   const appKey = "mock-app-" + uid;
   const verifyKey = "mock-verify-" + uid;
   await addVaultKey("Meta App Secret", appKey, secrets.app);
-  await page.getByRole("button", { name: "Facebook Verification Token" }).click();
-  assert.equal(await page.getByRole("button", { name: appKey, exact: true }).count(), 0);
+  const verifyMenu = page.getByRole("button", { name: "Facebook Verification Token", exact: true });
+  await verifyMenu.click();
+  assert.equal(await verifyMenu.locator("..").getByRole("button", { name: appKey, exact: true }).count(), 0);
   await addVaultKey("Facebook Verification Token", verifyKey, secrets.verify, false);
   await page.getByText("Configuration entered.", { exact: false }).waitFor();
   const callback = await page.getByLabel("Published callback URL").inputValue();

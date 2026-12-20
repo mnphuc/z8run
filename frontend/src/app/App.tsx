@@ -2,6 +2,7 @@ import { LoginPage } from "@/features/auth/LoginPage";
 import { RegisterPage } from "@/features/auth/RegisterPage";
 import { EditorPage } from "@/features/editor/EditorPage";
 import { FlowListPage } from "@/features/flows/FlowListPage";
+import { PluginsPage } from "@/features/plugins/PluginsPage";
 import { VaultPage } from "@/features/vault/VaultPage";
 import { useAuthStore } from "@/stores/authStore";
 import { useEffect } from "react";
@@ -47,6 +48,14 @@ export function App() {
           element={
             <ProtectedRoute>
               <EditorPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/plugins"
+          element={
+            <ProtectedRoute>
+              <PluginsPage />
             </ProtectedRoute>
           }
         />

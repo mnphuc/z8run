@@ -13,8 +13,7 @@ const labels: Record<GoogleCapability, string> = {
 };
 
 const statuses: Record<string, string> = {
-  connected:
-    "Read-only Google connection created for this z8run server session.",
+  connected: "Read-only Google connection created.",
   denied: "Google consent was not granted.",
   failed:
     "Google consent could not be completed. Start a new request to retry.",
@@ -23,6 +22,7 @@ const statuses: Record<string, string> = {
 export function GoogleConnectPanel() {
   const [enabled, setEnabled] = useState(false);
   const [storage, setStorage] = useState<GoogleConnectionStorage>("volatile");
+  const [refreshEnabled, setRefreshEnabled] = useState(false);
   const [connections, setConnections] = useState<GoogleConnection[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -44,6 +44,7 @@ export function GoogleConnectPanel() {
         if (active) {
           setEnabled(result.enabled);
           setStorage(result.storage ?? "volatile");
+          setRefreshEnabled(result.refresh_enabled === true);
           setConnections(result.connections);
         }
       })
@@ -91,9 +92,11 @@ export function GoogleConnectPanel() {
     >
       <h3 className="font-semibold text-slate-100">Google Connect</h3>
       <p className="text-sm text-slate-400">
-        {storage === "durable"
-          ? "Read-only connections are encrypted at rest and can survive a restart until they expire (up to one hour)."
-          : "Read-only connections expire within one hour or when the server restarts."}{" "}
+        {refreshEnabled
+          ? "New Google connections can renew at manual Start for up to 30 days. Renewal is encrypted at rest and is not used for webhooks, schedules, or background runs."
+          : storage === "durable"
+            ? "Read-only connections are encrypted at rest and can survive a restart until they expire (up to one hour)."
+            : "Read-only connections expire within one hour or when the server restarts."}{" "}
         Use a connection ID in a matching node for a manual Start.
       </p>
       <div className="flex flex-wrap gap-2">
@@ -112,7 +115,7 @@ export function GoogleConnectPanel() {
       {message && (
         <output className="block text-sm text-slate-300">{message}</output>
       )}
-      {connections.map(({ id, capability, expires_at }) => (
+      {connections.map(({ id, capability, expires_at, renewable }) => (
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2"
           key={id}
@@ -120,7 +123,8 @@ export function GoogleConnectPanel() {
           <div className="space-y-1">
             <p className="text-sm text-slate-200">{labels[capability]}</p>
             <p className="text-xs text-slate-400">
-              Expires {new Date(expires_at).toLocaleString()}
+              {renewable ? "Can renew until" : "Expires"}{" "}
+              {new Date(expires_at).toLocaleString()}
             </p>
             <code className="select-all break-all text-xs text-slate-300">
               {id}

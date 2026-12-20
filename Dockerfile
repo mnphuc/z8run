@@ -6,7 +6,7 @@
 # ============================================================
 
 # ── Stage 1: Rust build ─────────────────────────────────────
-FROM rust:1.91-bookworm AS backend-builder
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS backend-builder
 
 WORKDIR /build
 
@@ -25,7 +25,7 @@ RUN mkdir -p crates/z8run-core/src      && echo "" > crates/z8run-core/src/lib.r
     mkdir -p crates/z8run-runtime/src   && echo "" > crates/z8run-runtime/src/lib.rs && \
     mkdir -p bins/z8run-cli/src         && echo "fn main(){}" > bins/z8run-cli/src/main.rs
 
-RUN cargo build --release --bin z8run 2>/dev/null || true
+RUN cargo build --locked --release --bin z8run 2>/dev/null || true
 
 # Now copy real source and build
 COPY crates/ crates/
@@ -33,7 +33,7 @@ COPY bins/   bins/
 
 # Invalidate cargo cache for ALL crates (dummy libs must be recompiled)
 RUN find crates/ bins/ -name "*.rs" -exec touch {} + && \
-    cargo build --release --bin z8run
+    cargo build --locked --release --bin z8run
 
 # ── Stage 2: Frontend build ─────────────────────────────────
 FROM node:24-bookworm-slim AS frontend-builder

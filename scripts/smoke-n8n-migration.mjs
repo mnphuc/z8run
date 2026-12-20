@@ -48,6 +48,19 @@ try {
   const projectionCases = [false, 0, "0", "", null, "false", { nested: [false, 2] }, [0, false], "{{ 1 + 1 }}"]
     .map((value) => ({ input: { value, ignored: true }, body: { result: value } }));
   projectionCases.push({ input: { ignored: true }, body: { result: null } });
+  const nestedProjectionCases = [
+    { input: { customer: { profile: { name: "" }, enabled: false }, reference: 0 },
+      body: { customerName: "", enabled: false, reference: 0 } },
+    { input: { customer: { profile: null }, reference: false },
+      body: { customerName: null, enabled: null, reference: false } },
+    { input: { customer: [], reference: null },
+      body: { customerName: null, enabled: null, reference: null } },
+    { input: { customer: { profile: 7, enabled: 0 } },
+      body: { customerName: null, enabled: 0, reference: null } },
+    { input: { customer: { profile: { name: [null, false, 0] } } },
+      body: { customerName: [null, false, 0], enabled: null, reference: null } },
+    { input: {}, body: { customerName: null, enabled: null, reference: null } },
+  ];
   const checks = [
     { file: "n8n-webhook.json", path: "migration-check", httpStatus: 201, body: { ok: true } },
     { file: "n8n-webhook-edit-fields.json", path: "migration-edit-fields", httpStatus: 202,
@@ -65,19 +78,9 @@ try {
           body: { "request-id": null, result: "{{ 1 + 1 }}", enabled: true } },
       ] },
     { file: "n8n-webhook-nested-projection.json", path: "migration-nested-fields", httpStatus: 202,
-      cases: [
-        { input: { customer: { profile: { name: "" }, enabled: false }, reference: 0 },
-          body: { customerName: "", enabled: false, reference: 0 } },
-        { input: { customer: { profile: null }, reference: false },
-          body: { customerName: null, enabled: null, reference: false } },
-        { input: { customer: [], reference: null },
-          body: { customerName: null, enabled: null, reference: null } },
-        { input: { customer: { profile: 7, enabled: 0 } },
-          body: { customerName: null, enabled: 0, reference: null } },
-        { input: { customer: { profile: { name: [null, false, 0] } } },
-          body: { customerName: [null, false, 0], enabled: null, reference: null } },
-        { input: {}, body: { customerName: null, enabled: null, reference: null } },
-      ] },
+      cases: nestedProjectionCases },
+    { file: "n8n-webhook-direct-projection.json", path: "migration-direct-json", httpStatus: 202,
+      cases: nestedProjectionCases },
     { file: "n8n-webhook-last-node.json", path: "migration-last-node", httpStatus: 202,
       body: { service: "migration", count: 3, active: false } },
   ];

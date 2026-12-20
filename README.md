@@ -251,6 +251,10 @@ authentication-header masking are outside the supported subset:
   Arrays can be returned as values, but indexing and computed keys are not
   supported. Duplicate output keys, branches, and other expression
   shapes remain unsupported.
+- **Webhook 2.3 POST → Respond to Webhook 1.5 (JSON)** also supports the
+  same bounded body projection directly in **Response Body**, without an
+  Edit Fields node. The converter generates a data-only Mapper and preserves
+  the fixed HTTP status. Mixed literals and expressions remain unsupported.
 - **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
   and **Response Data: First Entry JSON** (the default), also works without a
   separate Respond to Webhook node. The converter adds a z8run response node
@@ -263,6 +267,7 @@ node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edi
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-direct-projection.json > direct-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:

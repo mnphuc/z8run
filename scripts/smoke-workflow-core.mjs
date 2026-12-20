@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -27,6 +28,7 @@ const app = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--
   cwd: dir,
   env: {
     PATH: process.env.PATH, Z8_DATA_DIR: dir, Z8_NO_BROWSER: "1",
+    Z8_EGRESS_POLICY: "strict", Z8_EGRESS_ALLOW: "127.0.0.1",
     ...(testDb ? {
       Z8_DB_URL: testDb,
       Z8_JWT_SECRET: randomBytes(32).toString("base64"),
@@ -35,6 +37,8 @@ const app = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--
   },
   stdio: "ignore",
 });
+const spawned = once(app, "spawn");
+spawned.catch(() => {});
 const closed = once(app, "close");
 closed.catch(() => {});
 const req = (path, method = "GET", data, cookie) => fetch(`http://127.0.0.1:${port}${path}`, {
@@ -45,8 +49,30 @@ const req = (path, method = "GET", data, cookie) => fetch(`http://127.0.0.1:${po
 const node = (id, type, config = {}) => ({ id, data: { type, config, label: id } });
 const wire = (source, target, sourceHandle = "output") => ({ source, target, sourceHandle });
 const suffix = randomBytes(5).toString("hex");
+// Release neither synthetic upstream response until both hook executions
+// are waiting. Then release one and wait for its client before the other.
+const blocked = [];
+const barrier = createServer(async (request, response) => {
+  try {
+    let payload = "";
+    for await (const chunk of request) payload += chunk;
+    const { marker } = JSON.parse(payload);
+    const branch = { "/accepted": "accepted", "/rejected": "rejected" }[request.url];
+    if (request.method !== "POST" || !branch || !/^fixture-[0-3]$/.test(marker)) {
+      response.writeHead(400).end();
+      return;
+    }
+    blocked.push({ marker, branch, release: () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ marker, branch }));
+    } });
+  } catch {
+    response.writeHead(400).end();
+  }
+}).listen(0, "127.0.0.1");
 try {
-  await once(app, "spawn");
+  await once(barrier, "listening");
+  await spawned;
   let healthy = false;
   for (let i = 0; i < 120 && app.exitCode === null; i++) {
     try { if ((await req("/api/v1/health")).ok) { healthy = true; break; } } catch {}
@@ -112,6 +138,57 @@ try {
   assert.deepEqual(await body(await req(hook, "POST", { reference: "" }), 422),
     { accepted: false, error: "reference_required" });
 
+  // Same published graph, overlapping real requests with different input
+  // and response destinations. A local barrier guarantees overlap without
+  // relying on elapsed time or throttling the server.
+  const upstream = `http://127.0.0.1:${barrier.address().port}`;
+  const concurrent = await create("Concurrent intake", [
+    node("receive", "webhook-trigger", { method: "POST", path: "/overlap" }),
+    node("validate", "if-else", { field: "body.reference", operator: "is_not_empty" }),
+    node("accept", "http-request", { url: upstream + "/accepted", method: "POST", bodyPath: "body", timeout: 6000 }),
+    node("reject", "http-request", { url: upstream + "/rejected", method: "POST", bodyPath: "body", timeout: 6000 }),
+    node("accepted-json", "json", { action: "extract", path: "body" }),
+    node("rejected-json", "json", { action: "extract", path: "body" }),
+    node("created", "http-out", { statusCode: 201 }),
+    node("invalid", "http-out", { statusCode: 422 }),
+  ], [
+    wire("receive", "validate"), wire("validate", "accept", "true"), wire("validate", "reject", "false"),
+    wire("accept", "accepted-json", "response"), wire("reject", "rejected-json", "response"),
+    wire("accepted-json", "created"), wire("rejected-json", "invalid"),
+  ]);
+  await body(await call(`${concurrent.path}/start`, "POST"));
+  const concurrentHook = `/hook/${concurrent.id}/overlap`;
+  for (const first of [0, 1]) {
+    const inputs = [
+      { request: { reference: "example", marker: `fixture-${first * 2}` }, status: 201, branch: "accepted" },
+      { request: { marker: `fixture-${first * 2 + 1}` }, status: 422, branch: "rejected" },
+    ];
+    const replies = inputs.map(({ request }) => req(concurrentHook, "POST", request));
+    // Attach handlers immediately so fixture failure still tears down cleanly.
+    replies.forEach((reply) => reply.catch(() => {}));
+    for (let i = 0; blocked.length < 2 && i < 160; i++) await sleep(25);
+    assert.equal(blocked.length, 2, "both hook runs reached the loopback barrier before either response");
+    const arrivals = blocked.splice(0);
+    for (const index of [first, 1 - first]) {
+      const { request, status, branch } = inputs[index];
+      const arrived = arrivals.find((item) => item.marker === request.marker && item.branch === branch);
+      assert.ok(arrived, "each branch received its own synthetic JSON input");
+      arrived.release();
+      assert.deepEqual(await body(await replies[index], status), { marker: request.marker, branch });
+    }
+  }
+  let history;
+  for (let i = 0; i < 100; i++) {
+    history = await body(await call(`${concurrent.path}/executions`));
+    if (history.executions.length === 4 && history.executions.every((e) => e.status === "completed")) break;
+    await sleep(25);
+  }
+  assert.equal(history.executions.length, 4);
+  assert.equal(new Set(history.executions.map((e) => e.id)).size, 4);
+  assert.equal(new Set(history.executions.map((e) => e.trace_id)).size, 4);
+  assert.ok(history.executions.every((e) => e.status === "completed" && !e.no_trigger_payload));
+  assert.equal((await req(`${concurrent.path}/executions`, "GET", undefined, other)).status, 404);
+
   // A separate, input-free manual workflow can be retried by its owner.
   // This must not be confused with replaying an original webhook payload.
   const sandbox = await create("Local parsing", [
@@ -134,9 +211,13 @@ try {
   assert.equal(retried.retry_of, failed.id);
   assert.notEqual(retried.trace_id, started.trace_id);
   assert.equal((await awaitRun(sandbox.path, (e) => e.trace_id === retried.trace_id)).status, "completed");
-  console.log(`Workflow core on ${testDb ? "PostgreSQL" : "SQLite"}: explicit webhook publish, 201/422 branch bodies, manual failure history, owner-only retry and successful recovery.`);
+  console.log(`Workflow core on ${testDb ? "PostgreSQL" : "SQLite"}: explicit webhook publish, 201/422 branch bodies, isolated overlapping JSON and execution histories, manual failure history, owner-only retry and successful recovery.`);
 } finally {
   if (app.exitCode === null) app.kill("SIGKILL");
   try { await closed; } catch {}
+  await new Promise((resolve) => {
+    barrier.close(resolve);
+    barrier.closeAllConnections();
+  });
   await rm(dir, { recursive: true, force: true });
 }

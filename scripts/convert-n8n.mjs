@@ -111,6 +111,23 @@ function validateLine(connections, chain) {
   }
 }
 
+const permitsResponseBody = (code) => Number.isInteger(code)
+  && code >= 200 && code <= 599 && ![204, 205, 304].includes(code);
+
+// Webhook's fixed status selector is a collection, unlike Respond to Webhook.
+function lastNodeStatus(options) {
+  if (empty(options)) return 200;
+  const selector = options?.responseCode;
+  const values = selector?.values;
+  if (only(options, ["responseCode"]) && only(selector, ["values"])) {
+    if (only(values, ["responseCode"])
+        && [200, 201, 301, 302, 400, 401, 403, 404].includes(values.responseCode)) return values.responseCode;
+    if (only(values, ["responseCode", "customCode"])
+        && values.responseCode === "customCode" && permitsResponseBody(values.customCode)) return values.customCode;
+  }
+  fail("Last-node Webhook requires a literal response code that permits a body and no other options.");
+}
+
 // Narrow linear slices: literal JSON, fixed Edit Fields, or a single body
 // field projection. No partial imports or arbitrary expression evaluation.
 export function convertN8nExport(workflow) {
@@ -130,33 +147,42 @@ export function convertN8nExport(workflow) {
   const hook = workflow.nodes.find((n) => n.type === type("webhook"));
   const reply = workflow.nodes.find((n) => n.type === type("respondToWebhook"));
   const set = workflow.nodes.find((n) => n.type === type("set"));
-  if (!hook || !reply || Boolean(set) !== (workflow.nodes.length === 3)
+  const lastNode = hook?.parameters.responseMode === "lastNode";
+  const validShape = lastNode
+    ? hook.typeVersion === 2.3 && !reply && set && workflow.nodes.length === 2
+    : reply && Boolean(set) === (workflow.nodes.length === 3)
+        && [1, 1.1, 1.2, 1.3, 1.4, 1.5].includes(reply.typeVersion);
+  if (!hook || !validShape
       || new Set(workflow.nodes.map((node) => node.name)).size !== workflow.nodes.length
       // Versions 2.2/2.3 changed authenticated behavior, excluded below.
-      || ![2, 2.1, 2.2, 2.3].includes(hook.typeVersion)
-      || ![1, 1.1, 1.2, 1.3, 1.4, 1.5].includes(reply.typeVersion)) {
+      || ![2, 2.1, 2.2, 2.3].includes(hook.typeVersion)) {
     fail("Unsupported webhook or response node type/version.");
   }
   const wp = hook.parameters;
-  if (!only(wp, ["path", "httpMethod", "responseMode", "authentication", "options"])
-      || !empty(wp.options) || (wp.authentication ?? "none") !== "none"
+  const wpKeys = ["path", "httpMethod", "responseMode", "authentication", "options"];
+  if (lastNode) wpKeys.push("responseData");
+  if (!only(wp, wpKeys) || (!lastNode && !empty(wp.options)) || (wp.authentication ?? "none") !== "none"
       || typeof wp.path !== "string" || !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(wp.path)
       || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(wp.httpMethod ?? "GET")
-      || wp.responseMode !== "responseNode") {
+      || (!lastNode && wp.responseMode !== "responseNode")) {
+    if (lastNode) fail("Last-node Webhook must use a literal path, a single method, and no auth or extra fields.");
     fail("Webhook must use a literal path, no auth or extra options, and Respond to Webhook mode.");
   }
-  const rp = reply.parameters;
-  const statusCode = rp.options?.responseCode ?? 200;
-  if (!only(rp.options ?? {}, ["responseCode"]) || !Number.isInteger(statusCode)
-      || statusCode < 200 || statusCode > 599 || [204, 205, 304].includes(statusCode)) {
+  if (lastNode && wp.responseData !== undefined && wp.responseData !== "firstEntryJson") {
+    fail("Last-node Webhook supports only First Entry JSON.");
+  }
+  const rp = reply?.parameters;
+  const statusCode = lastNode ? lastNodeStatus(wp.options) : (rp.options?.responseCode ?? 200);
+  if (!lastNode && (!only(rp.options ?? {}, ["responseCode"]) || !permitsResponseBody(statusCode))) {
     fail("Response must use a final HTTP status that permits a body and no extra options.");
   }
   let transform;
   if (set) {
-    if (!only(rp, ["respondWith", "options"]) || rp.respondWith !== "firstIncomingItem") {
+    if (!lastNode && (!only(rp, ["respondWith", "options"]) || rp.respondWith !== "firstIncomingItem")) {
       fail("Edit Fields must feed a response using First Incoming Item.");
     }
     if (set.parameters.mode === "raw") {
+      if (lastNode) fail("Last-node Webhook supports only fixed Edit Fields manual assignments.");
       if (wp.httpMethod !== "POST") fail("The fixed body field projection requires a POST webhook.");
       transform = { type: "mapper", icon: "ArrowRightLeft",
         config: convertFieldProjection(set), outputs: [port("output", "Output", "object")] };
@@ -164,7 +190,7 @@ export function convertN8nExport(workflow) {
       transform = { type: "function", icon: "Code",
         config: { outputValue: convertEditFields(set) }, outputs: [output] };
     }
-    validateLine(workflow.connections, [hook, set, reply]);
+    validateLine(workflow.connections, lastNode ? [hook, set] : [hook, set, reply]);
   } else {
     if (!only(rp, ["respondWith", "responseBody", "options"]) || rp.respondWith !== "json"
         || typeof rp.responseBody !== "string") {
@@ -179,7 +205,10 @@ export function convertN8nExport(workflow) {
   }
 
   const start = position(hook, { x: 0, y: 0 });
-  const end = position(reply, { x: 460, y: 0 });
+  const lastNodePosition = lastNode && position(set, { x: 230, y: 0 });
+  const end = lastNode
+    ? { x: Math.max(start.x, lastNodePosition.x) + 230, y: lastNodePosition.y }
+    : position(reply, { x: 460, y: 0 });
   const middle = { x: start.x / 2 + end.x / 2, y: start.y / 2 + end.y / 2 };
 
   return {
@@ -193,7 +222,7 @@ export function convertN8nExport(workflow) {
           { method: wp.httpMethod ?? "GET", path: `/${wp.path}`, authType: "none", responseMode: "last_node" }),
         makeNode("n8n-body", set?.name ?? "Set response JSON", transform.type, "process", transform.icon,
           set ? position(set, middle) : middle, [input], transform.outputs, transform.config),
-        makeNode("n8n-response", reply.name, "http-out", "output", "Send", end, [input], [], { statusCode }),
+        makeNode("n8n-response", reply?.name ?? "Webhook response", "http-out", "output", "Send", end, [input], [], { statusCode }),
       ],
       canvas_edges: [makeEdge("n8n-hook", "n8n-body"), makeEdge("n8n-body", "n8n-response")],
       viewport: { x: 0, y: 0, zoom: 1 },

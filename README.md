@@ -246,11 +246,17 @@ authentication-header masking are outside the supported subset:
   translates it to a data-only Mapper, never evaluates it. Missing values
   become JSON null; booleans, numbers, strings, arrays, and objects retain
   their JSON types. Other expressions and mappings remain unsupported.
+- **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
+  and **Response Data: First Entry JSON** (the default), also works without a
+  separate Respond to Webhook node. The converter adds a z8run response node
+  and preserves a literal HTTP status in the Webhook options. Other response
+  formats and custom options remain unsupported.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

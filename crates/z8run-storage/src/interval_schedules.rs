@@ -108,6 +108,8 @@ pub enum Tick {
 pub struct EnqueueTick {
     pub tick: Tick,
     pub job: Option<IntervalJob>,
+    /// Nominal slots between the handled slot and the first future slot.
+    pub skipped_slots: Option<i64>,
 }
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
@@ -386,7 +388,7 @@ impl PgIntervalSchedules {
 
     /// Record at most one due occurrence. PostgreSQL owns the clock, the row
     /// locks, and the uniqueness constraint. An overdue schedule advances from
-    /// the current time so a stop or restart never causes a catch-up burst.
+    /// its existing cadence to the first future slot, without a catch-up burst.
     ///
     /// There is intentionally no workflow execution here. A later dispatcher
     /// must revalidate owner, generation and pinned revision before side effects.
@@ -413,6 +415,7 @@ impl PgIntervalSchedules {
             return Ok(EnqueueTick {
                 tick: Tick::Idle,
                 job: None,
+                skipped_slots: None,
             });
         };
         if !next.current() {
@@ -428,6 +431,7 @@ impl PgIntervalSchedules {
             return Ok(EnqueueTick {
                 tick: Tick::Invalidated,
                 job: None,
+                skipped_slots: None,
             });
         }
         let due_at = next
@@ -464,12 +468,23 @@ impl PgIntervalSchedules {
         } else {
             None
         };
-        sqlx::query(
-            "UPDATE workflow_interval_schedules
-             SET next_due_at = clock_timestamp() + make_interval(secs => interval_seconds) WHERE id = $1",
+        // Read the DB clock once after receipt/job insertion. Advance from the
+        // persisted nominal slot, not from poll time. Whole elapsed periods
+        // after that slot are skipped, including an exactly-on-grid current slot.
+        let skipped_slots: i64 = sqlx::query_scalar(
+            "WITH observed AS MATERIALIZED (SELECT clock_timestamp() AS at),
+                  cadence AS (
+                      SELECT GREATEST(0, floor(extract(epoch FROM (observed.at - s.next_due_at))
+                                       / s.interval_seconds))::bigint AS skipped
+                      FROM workflow_interval_schedules s CROSS JOIN observed WHERE s.id = $1
+                  )
+             UPDATE workflow_interval_schedules s
+             SET next_due_at = s.next_due_at + make_interval(
+                 secs => ((cadence.skipped + 1) * s.interval_seconds)::double precision)
+             FROM cadence WHERE s.id = $1 RETURNING cadence.skipped",
         )
         .bind(&next.id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(EnqueueTick {
@@ -478,6 +493,7 @@ impl PgIntervalSchedules {
                 None => Tick::AlreadyRecorded,
             },
             job,
+            skipped_slots: Some(skipped_slots),
         })
     }
 

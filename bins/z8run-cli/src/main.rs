@@ -135,8 +135,16 @@ async fn main() -> anyhow::Result<()> {
     let config_loaded = init::load(std::path::Path::new(&data_dir_for(&cli)))?;
     let cli = if config_loaded { Cli::parse() } else { cli };
 
-    // Configure tracing
+    // Keep operator responses machine-readable on stdout without discarding logs.
+    let interval_command = matches!(&cli.command, Some(Commands::IntervalSchedule { .. }));
     tracing_subscriber::fmt()
+        .with_writer(move || -> Box<dyn std::io::Write> {
+            if interval_command {
+                Box::new(std::io::stderr())
+            } else {
+                Box::new(std::io::stdout())
+            }
+        })
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&cli.log_level)),
         )

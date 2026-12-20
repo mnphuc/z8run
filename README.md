@@ -229,12 +229,18 @@ workflow validator.
 
 #### Convert a static JSON webhook
 
-This initial converter handles **only** an unauthenticated Webhook connected
-directly to Respond to Webhook with a literal JSON object. Other configurations
-are rejected instead of silently dropped.
+The converter accepts two linear, unauthenticated webhook paths:
+
+- Webhook → Respond to Webhook with a literal JSON object.
+- Webhook → [Edit Fields (Set)](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.set)
+  (3.3–3.5) → Respond to Webhook with **First Incoming Item**. Edit Fields
+  supports fixed scalar assignments to unique, simple top-level names.
+  It replaces the input; expressions, preserved input fields, type coercion,
+  JSON mode, custom options, and branches are rejected, not silently dropped.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

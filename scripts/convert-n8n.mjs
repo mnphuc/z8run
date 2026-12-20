@@ -21,12 +21,12 @@ function makeEdge(source, target) {
   return { id: `${source}-${target}`, source, target, sourceHandle: "output", targetHandle: "input" };
 }
 
-function validateStatic(value) {
+function validateStatic(value, field = "Response") {
   const pending = [value];
   while (pending.length) {
     const item = pending.pop();
     if (typeof item === "string" && (item.startsWith("vault:") || item.startsWith("=") || item.includes("{{"))) {
-      fail("Response contains an expression or vault reference.");
+      fail(`${field} contains an expression or vault reference.`);
     }
     if (Array.isArray(item) || isObject(item)) {
       for (const child of Object.values(item)) pending.push(child);
@@ -41,15 +41,64 @@ const position = (node, fallback) => {
   return fallback;
 };
 
-// An intentionally narrow slice: one unauthenticated webhook feeding one
-// Respond to Webhook node with a literal JSON object. No partial imports.
+function convertEditFields(node) {
+  const p = node.parameters;
+  if (![3.3, 3.4, 3.5].includes(node.typeVersion)
+      || !only(p, ["mode", "assignments", "includeOtherFields", "options"])
+      || (p.mode ?? "manual") !== "manual"
+      || (p.includeOtherFields ?? false) !== false || !empty(p.options)
+      || !only(p.assignments, ["assignments"]) || !Array.isArray(p.assignments.assignments)
+      || p.assignments.assignments.length === 0 || p.assignments.assignments.length > 32) {
+    fail("Edit Fields must use versions 3.3–3.5, manual assignments, no retained input, and no custom options.");
+  }
+
+  const names = new Set();
+  const body = {};
+  for (const entry of p.assignments.assignments) {
+    if (!only(entry, ["id", "name", "type", "value"])
+        || typeof entry.name !== "string" || !/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(entry.name)
+        || ["__proto__", "constructor", "prototype"].includes(entry.name) || names.has(entry.name)) {
+      fail("Edit Fields needs unique, simple top-level field names.");
+    }
+    if (!["string", "number", "boolean"].includes(entry.type) || typeof entry.value !== entry.type
+        || (entry.type === "number" && !Number.isFinite(entry.value))
+        || (entry.type === "string" && !entry.value.trim())) {
+      fail("Edit Fields supports only fixed, typed text, number, and boolean values without coercion.");
+    }
+    validateStatic(entry.value, "Edit Fields");
+    names.add(entry.name);
+    body[entry.name] = entry.value;
+  }
+  return body;
+}
+
+function validateLine(connections, chain) {
+  const sources = chain.slice(0, -1);
+  if (!only(connections, sources.map((node) => node.name))
+      || !sources.every((node) => Object.hasOwn(connections, node.name))) {
+    fail("Expected exactly the connections of a linear webhook flow.");
+  }
+  for (const [i, node] of sources.entries()) {
+    const source = connections[node.name];
+    const main = source?.main;
+    const edge = main?.[0]?.[0];
+    if (!only(source, ["main"]) || !Array.isArray(main) || main.length !== 1
+        || !Array.isArray(main[0]) || main[0].length !== 1 || !only(edge, ["node", "type", "index"])
+        || edge.node !== chain[i + 1].name || edge.type !== "main" || edge.index !== 0) {
+      fail("Expected a single main connection to each next node at input 0.");
+    }
+  }
+}
+
+// Two narrow linear slices: literal JSON response, or fixed Edit Fields
+// followed by the first incoming JSON item. No partial imports.
 export function convertN8nExport(workflow) {
   if (!isObject(workflow) || typeof workflow.name !== "string" || !workflow.name.trim()
-      || !Array.isArray(workflow.nodes) || workflow.nodes.length !== 2
+      || !Array.isArray(workflow.nodes) || ![2, 3].includes(workflow.nodes.length)
       || !isObject(workflow.connections)
       || !only(workflow.settings ?? {}, ["executionOrder"])
       || (workflow.settings?.executionOrder !== undefined && workflow.settings.executionOrder !== "v1")) {
-    fail("Expected one workflow with exactly two nodes and no custom workflow settings.");
+    fail("Expected a two- or three-node workflow and no custom workflow settings.");
   }
   if (!workflow.nodes.every((n) => isObject(n) && typeof n.name === "string" && n.name.trim()
       && isObject(n.parameters) && empty(n.credentials) && !n.disabled && !n.retryOnFail
@@ -59,7 +108,10 @@ export function convertN8nExport(workflow) {
   }
   const hook = workflow.nodes.find((n) => n.type === type("webhook"));
   const reply = workflow.nodes.find((n) => n.type === type("respondToWebhook"));
-  if (!hook || !reply || hook.name === reply.name || ![2, 2.1].includes(hook.typeVersion)
+  const set = workflow.nodes.find((n) => n.type === type("set"));
+  if (!hook || !reply || Boolean(set) !== (workflow.nodes.length === 3)
+      || new Set(workflow.nodes.map((node) => node.name)).size !== workflow.nodes.length
+      || ![2, 2.1].includes(hook.typeVersion)
       || ![1, 1.1, 1.2, 1.3, 1.4, 1.5].includes(reply.typeVersion)) {
     fail("Unsupported webhook or response node type/version.");
   }
@@ -73,27 +125,26 @@ export function convertN8nExport(workflow) {
   }
   const rp = reply.parameters;
   const statusCode = rp.options?.responseCode ?? 200;
-  if (!only(rp, ["respondWith", "responseBody", "options"]) || rp.respondWith !== "json"
-      || !only(rp.options ?? {}, ["responseCode"]) || !Number.isInteger(statusCode)
-      || statusCode < 200 || statusCode > 599 || [204, 205, 304].includes(statusCode)
-      || typeof rp.responseBody !== "string") {
-    fail("Response must use literal JSON and a final HTTP status that permits a body.");
+  if (!only(rp.options ?? {}, ["responseCode"]) || !Number.isInteger(statusCode)
+      || statusCode < 200 || statusCode > 599 || [204, 205, 304].includes(statusCode)) {
+    fail("Response must use a final HTTP status that permits a body and no extra options.");
   }
   let body;
-  try { body = JSON.parse(rp.responseBody); } catch { fail("Invalid literal JSON response."); }
-  if (!isObject(body)) fail("Response must be a JSON object.");
-  validateStatic(body);
-
-  if (!only(workflow.connections, [hook.name]) || !Object.hasOwn(workflow.connections, hook.name)) {
-    fail("Expected a single connection from the webhook to the response.");
-  }
-  const source = workflow.connections[hook.name];
-  const main = source?.main;
-  const edge = main?.[0]?.[0];
-  if (!only(source, ["main"]) || !Array.isArray(main) || main.length !== 1
-      || !Array.isArray(main[0]) || main[0].length !== 1 || !only(edge, ["node", "type", "index"])
-      || edge.node !== reply.name || edge.type !== "main" || edge.index !== 0) {
-    fail("Expected a single main connection to response input 0.");
+  if (set) {
+    if (!only(rp, ["respondWith", "options"]) || rp.respondWith !== "firstIncomingItem") {
+      fail("Edit Fields must feed a response using First Incoming Item.");
+    }
+    body = convertEditFields(set);
+    validateLine(workflow.connections, [hook, set, reply]);
+  } else {
+    if (!only(rp, ["respondWith", "responseBody", "options"]) || rp.respondWith !== "json"
+        || typeof rp.responseBody !== "string") {
+      fail("Response must use literal JSON.");
+    }
+    try { body = JSON.parse(rp.responseBody); } catch { fail("Invalid literal JSON response."); }
+    if (!isObject(body)) fail("Response must be a JSON object.");
+    validateStatic(body);
+    validateLine(workflow.connections, [hook, reply]);
   }
 
   const start = position(hook, { x: 0, y: 0 });
@@ -109,7 +160,8 @@ export function convertN8nExport(workflow) {
       canvas_nodes: [
         makeNode("n8n-hook", hook.name, "webhook-trigger", "input", "Webhook", start, [], [port("output", "Output", "object")],
           { method: wp.httpMethod ?? "GET", path: `/${wp.path}`, authType: "none", responseMode: "last_node" }),
-        makeNode("n8n-body", "Set response JSON", "function", "process", "Code", middle, [input], [output], { outputValue: body }),
+        makeNode("n8n-body", set?.name ?? "Set response JSON", "function", "process", "Code",
+          set ? position(set, middle) : middle, [input], [output], { outputValue: body }),
         makeNode("n8n-response", reply.name, "http-out", "output", "Send", end, [input], [], { statusCode }),
       ],
       canvas_edges: [makeEdge("n8n-hook", "n8n-body"), makeEdge("n8n-body", "n8n-response")],

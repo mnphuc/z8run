@@ -2516,10 +2516,13 @@ export function ConfigPanel() {
   const data = node.data as unknown as Z8NodeData;
   const color = CATEGORY_COLORS[data.category] ?? "#6366f1";
   const nodeType = String(data.nodeType ?? data.type ?? "unknown");
-  const config =
-    nodeType === "google-sheets" || nodeType === "google-calendar"
-      ? { connectionId: "", ...data.config }
-      : (data.config ?? {});
+  let config = data.config ?? {};
+  if (nodeType === "google-sheets" || nodeType === "google-calendar") {
+    config = { connectionId: "", ...config };
+  } else if (nodeType === "facebook-pages") {
+    // Existing Facebook nodes did not store action or limit.
+    config = { action: "getPage", limit: 10, ...config };
+  }
   const inputs = data.inputs ?? [];
   const outputs = data.outputs ?? [];
   const status: NodeStatus = data.status ?? "idle";
@@ -2622,6 +2625,14 @@ export function ConfigPanel() {
               {Object.entries(config).map(([key, value]) => {
                 // Hide language field when it's paired with a code field (handled by CodeEditor)
                 if (key === "language" && config.code !== undefined) {
+                  return null;
+                }
+
+                if (
+                  nodeType === "facebook-pages" &&
+                  key === "limit" &&
+                  config.action !== "listPublishedPosts"
+                ) {
                   return null;
                 }
 

@@ -78,3 +78,24 @@ rather than risking a replay. There is no automatic recovery or reset; inspect
 an unknown outcome before considering a new schedule. An old receipt without a
 job does not backfill. Workflow deletion cascades to this lane. A changed saved
 revision or different owner invalidates pending work. This is PostgreSQL only.
+
+## V14 rollout and rollback order
+
+Do not run a pre-V14 `interval-schedule tick`, `run-one`, or `run-loop`
+against a database with enabled Subflow schedules or queued Subflow jobs.
+Older runners read the same queue and can mark a wrapper job `interrupted`
+without starting it because the wrapper is not a standalone literal Function.
+An ordinary literal completing on an old runner does not verify Subflow
+compatibility.
+
+- **Upgrade:** Stop all old interval pollers and runners, including supervisor
+  restarts and external invocations of the one-shot commands. Apply the V14
+  database migration and verify that only V14-or-newer interval executables use
+  that database before enabling any Subflow schedule.
+- **Rollback:** Stop new pollers so they cannot enqueue. With the V14 CLI, disable
+  every enabled Subflow schedule using its current generation. Disable interrupts
+  queued jobs. Drain already authorized runs on V14 and verify there are no
+  enabled wrappers or remaining queued Subflow jobs before starting old interval
+  executables. If a job is still `started` and its outcome is unknown, leave it
+  fenced and investigate; do not reset it, edit the queue, or replay the job.
+  When the rollout state cannot be verified, leave the old interval lane stopped.

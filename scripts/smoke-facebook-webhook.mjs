@@ -21,6 +21,7 @@ const app = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--
   env: { PATH: process.env.PATH, Z8_DATA_DIR: directory, Z8_NO_BROWSER: "1" },
   stdio: "ignore",
 });
+const spawned = once(app, "spawn");
 const closed = once(app, "close");
 
 const request = (path, options) =>
@@ -40,7 +41,7 @@ const page = "9221";
 const fixture = JSON.parse(await readFile(new URL("./fixtures/n8n-webhook.json", import.meta.url), "utf8"));
 
 try {
-  await once(app, "spawn");
+  await spawned;
   let ready = false;
   for (let i = 0; i < 100 && app.exitCode === null; i++) {
     try {

@@ -757,3 +757,360 @@ async fn durable_consent_reopens_without_refresh_and_wrong_key_disables_new_auth
     assert!(ids.contains(&id));
     assert_ne!(ids[0], ids[1]);
 }
+
+#[derive(Default)]
+struct RefreshExchange {
+    calls: Mutex<Vec<String>>,
+    hold: std::sync::atomic::AtomicBool,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+const ACCESS_ROTATED: &str = "fixture_google_access_rotated";
+const REFRESH_ROTATED: &str = "fixture_google_refresh_rotated";
+
+#[async_trait::async_trait]
+impl Exchange for RefreshExchange {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, ExchangeError> {
+        assert_eq!(request.uri().to_string(), TOKEN_URL);
+        assert_eq!(request.method(), Method::POST);
+        assert!(request.headers().get(header::AUTHORIZATION).is_none());
+        let form: BTreeMap<_, _> = url::form_urlencoded::parse(request.body())
+            .into_owned()
+            .collect();
+        assert_eq!(form["client_id"], "fixture-oauth-client");
+        assert_eq!(form["client_secret"], "fixture-oauth-secret");
+        assert!(!form.contains_key("scope"));
+        let (status, body) = if form["grant_type"] == "authorization_code" {
+            assert_eq!(form["redirect_uri"], REDIRECT);
+            assert!(!form["code_verifier"].is_empty());
+            assert!(!form.contains_key("refresh_token"));
+            let mut response = json!({"access_token":TOKEN, "expires_in":2, "scope":SHEETS_SCOPE,
+                "token_type":"Bearer", "refresh_token":REFRESH, "refresh_token_expires_in":600});
+            match form["code"].as_str() {
+                "fixture-no-refresh" => {
+                    response.as_object_mut().unwrap().remove("refresh_token");
+                }
+                "fixture-other-account" => {
+                    response["refresh_token"] = json!(REFRESH_ROTATED);
+                }
+                _ => {}
+            }
+            (200, response)
+        } else {
+            assert_eq!(form["grant_type"], "refresh_token");
+            assert!(!form.contains_key("redirect_uri"));
+            let token = form["refresh_token"].to_owned();
+            let n = {
+                let mut calls = self.calls.lock().unwrap();
+                calls.push(token.clone());
+                calls.len()
+            };
+            if self.hold.load(std::sync::atomic::Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            match n {
+                1 => {
+                    assert_eq!(token, REFRESH);
+                    // Even a confusing provider 503 body cannot invalidate this connection.
+                    (
+                        503,
+                        json!({"error":"invalid_grant","error_description":REFRESH}),
+                    )
+                }
+                2 => {
+                    assert_eq!(token, REFRESH);
+                    // RFC 6749 omission means the scope is unchanged.
+                    (
+                        200,
+                        json!({"access_token":ACCESS_ROTATED,"expires_in":5,"token_type":"Bearer",
+                        "refresh_token":REFRESH_ROTATED,"refresh_token_expires_in":90}),
+                    )
+                }
+                3 => {
+                    assert_eq!(token, REFRESH_ROTATED);
+                    (
+                        400,
+                        json!({"error":"invalid_grant","error_description":REFRESH_ROTATED}),
+                    )
+                }
+                _ => panic!("unexpected mock exchange {n}"),
+            }
+        };
+        Ok(axum::http::Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.to_string().into_bytes())
+            .unwrap())
+    }
+}
+
+#[tokio::test]
+async fn refresh_opt_in_manual_start_reopens_rotates_and_reconnects_without_leaking() {
+    let temp = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}/refresh-runtime.db?mode=rwc",
+        temp.path().display()
+    );
+    let mock = Arc::new(RefreshExchange::default());
+    let sheets = Arc::new(CapturingSheets::default());
+    let open = async |refresh_enabled| {
+        let storage = Arc::new(SqliteStorage::new(&url).await.unwrap());
+        storage.migrate().await.unwrap();
+        let pool = storage.pool().clone();
+        let manager = GoogleConnect::new(
+            "fixture-oauth-client".into(),
+            "fixture-oauth-secret".into(),
+            REDIRECT,
+            mock.clone(),
+        )
+        .unwrap();
+        let slot = OnceLock::new();
+        assert!(slot
+            .set(
+                GoogleGrantStore::sqlite(pool.clone(), &[41; 32])
+                    .await
+                    .unwrap()
+            )
+            .is_ok());
+        let mut state = AppState::new(
+            storage.clone(),
+            storage.clone(),
+            storage.clone(),
+            Arc::new(SqliteCredentialVault::new(pool.clone(), "fixture-vault")),
+            "fixture-refresh-jwt".into(),
+            0,
+        );
+        state.google_connect = Some(Arc::new(GoogleConnect {
+            grant_mode: GrantMode::Durable(Box::new(slot)),
+            refresh_enabled,
+            ..manager
+        }));
+        state.engine.register_node_type(sheets.clone()).await;
+        (crate::build_router(Arc::new(state)), pool)
+    };
+    let authorize = async |app: &Router, cookie: &str, code: &str| {
+        let (status, _, body) = request(
+            app,
+            "POST",
+            "/api/v1/google-connect/start",
+            Some(cookie),
+            Some(APP_ORIGIN),
+            Some(json!({"capability":"sheets_read"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let params = query(body["authorization_url"].as_str().unwrap());
+        assert_eq!(params["access_type"], "offline");
+        assert_eq!(params["prompt"], "consent");
+        assert_eq!(params["include_granted_scopes"], "false");
+        assert_eq!(params["scope"], SHEETS_SCOPE);
+        assert_eq!(params["code_challenge_method"], "S256");
+        let route = format!("{CALLBACK_PATH}?state={}&code={code}", params["state"]);
+        request(app, "GET", &route, Some(cookie), None, None)
+            .await
+            .1[header::LOCATION]
+            .clone()
+    };
+    let list = async |app: &Router, cookie: &str| {
+        let body = request(
+            app,
+            "GET",
+            "/api/v1/google-connect",
+            Some(cookie),
+            None,
+            None,
+        )
+        .await
+        .2;
+        for token in [TOKEN, REFRESH, ACCESS_ROTATED, REFRESH_ROTATED] {
+            assert!(!body.to_string().contains(token));
+        }
+        body
+    };
+    let (app, pool) = open(true).await;
+    let owner = session(&app, "refreshowner").await;
+    let other = session(&app, "refreshother").await;
+    assert_eq!(
+        authorize(&app, &owner, "fixture-no-refresh").await,
+        "/vault?google_connect=failed"
+    );
+    assert_eq!(
+        authorize(&app, &owner, "fixture-new").await,
+        "/vault?google_connect=connected"
+    );
+    let first = list(&app, &owner).await;
+    assert_eq!(first["refresh_enabled"], true);
+    assert_eq!(first["connections"][0]["renewable"], true);
+    let id = first["connections"][0]["id"].as_str().unwrap();
+    let expiry = first["connections"][0]["expires_at"].as_str().unwrap();
+    assert_eq!(list(&app, &other).await["connections"], json!([]));
+    assert!(
+        mock.calls.lock().unwrap().is_empty(),
+        "consent/listing never refreshed"
+    );
+    drop(app);
+    pool.close().await;
+
+    let save = async |app: &Router, cookie: &str, kind: &str, external: bool| {
+        let body = request(
+            app,
+            "POST",
+            "/api/v1/flows",
+            Some(cookie),
+            None,
+            Some(json!({"name":"refresh fixture"})),
+        )
+        .await
+        .2;
+        let flow = format!("/api/v1/flows/{}", body["id"].as_str().unwrap());
+        let mut nodes = vec![
+            json!({"id":"google","data":{"type":kind,"config":{"spreadsheetId":"fixture_sheet","range":"A1","calendarId":"primary","connectionId":id,"token":""}}}),
+        ];
+        if external {
+            nodes.push(json!({"id":"hook","data":{"type":"http-in","config":{"path":"/never-refresh","method":"GET"}}}));
+        }
+        let reply = request(
+            app,
+            "PUT",
+            &flow,
+            Some(cookie),
+            None,
+            Some(json!({"canvas_nodes":nodes,"canvas_edges":[]})),
+        )
+        .await;
+        assert_eq!(reply.0, StatusCode::OK, "{}", reply.2);
+        let browser_view = request(app, "GET", &flow, Some(cookie), None, None).await.2;
+        assert!(browser_view.to_string().contains(id));
+        for token in [TOKEN, REFRESH, ACCESS_ROTATED, REFRESH_ROTATED] {
+            assert!(!browser_view.to_string().contains(token));
+        }
+        format!("{flow}/start")
+    };
+    let start = async |app: &Router, cookie: &str, route: &str| {
+        request(app, "POST", route, Some(cookie), Some(APP_ORIGIN), None).await
+    };
+    let (app, pool) = open(false).await;
+    assert_eq!(list(&app, &owner).await["connections"], json!([]));
+    let run = save(&app, &owner, "google-sheets", false).await;
+    assert_eq!(start(&app, &owner, &run).await.0, StatusCode::BAD_REQUEST);
+    drop(app);
+    drop(pool);
+
+    let (app, pool) = open(true).await;
+    let (peer, _) = open(true).await;
+    let bearer = owner.split_once('=').unwrap().1;
+    let bearer_only = HttpTestRequest::builder()
+        .method("POST")
+        .uri(&run)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .header(header::ORIGIN, APP_ORIGIN)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(bearer_only).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &run,
+            Some(&owner),
+            Some("https://other.example.test"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let wrong_owner = save(&app, &other, "google-sheets", false).await;
+    let wrong_scope = save(&app, &owner, "google-calendar", false).await;
+    let external = save(&app, &owner, "google-sheets", true).await;
+    for (cookie, route) in [
+        (&other, &wrong_owner),
+        (&owner, &wrong_scope),
+        (&owner, &external),
+    ] {
+        assert_eq!(start(&app, cookie, route).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert!(mock.calls.lock().unwrap().is_empty());
+    let stale = start(&app, &owner, &run).await;
+    assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        stale.2.to_string().contains("try Start again") && !stale.2.to_string().contains(REFRESH)
+    );
+    assert_eq!(
+        start(&peer, &owner, &run).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    assert_eq!(list(&app, &owner).await["connections"][0]["id"], id);
+    sqlx::query("UPDATE google_refresh_grants SET retry_epoch=0 WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    mock.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut running = Box::pin(start(&app, &owner, &run));
+    tokio::select! {
+        _ = mock.entered.notified() => {}
+        res = &mut running => panic!("refresh should be in progress: {:?}",res.0)
+    }
+    assert_eq!(
+        start(&peer, &owner, &run).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    mock.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+    mock.release.notify_one();
+    assert_eq!(running.await.0, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if !sheets.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(sheets.0.lock().unwrap()[0]["token"], ACCESS_ROTATED);
+    assert_eq!(start(&peer, &owner, &run).await.0, StatusCode::OK);
+    assert_eq!(
+        mock.calls.lock().unwrap().len(),
+        2,
+        "fresh access is reused without exchanging again"
+    );
+    let renewed = list(&app, &owner).await;
+    assert!(renewed["connections"][0]["expires_at"].as_str().unwrap() < expiry);
+    let stored: Vec<u8> =
+        sqlx::query_scalar("SELECT envelope FROM google_refresh_grants WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for token in [TOKEN, REFRESH, ACCESS_ROTATED, REFRESH_ROTATED] {
+        assert!(!stored
+            .windows(token.len())
+            .any(|bytes| bytes == token.as_bytes()));
+    }
+    // Wait for access expiry using a short-lived mock response, not by tampering with authenticated metadata.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let revoked = start(&peer, &owner, &run).await;
+    assert_eq!(revoked.0, StatusCode::BAD_REQUEST);
+    assert!(
+        revoked.2.to_string().contains("connect again")
+            && !revoked.2.to_string().contains(REFRESH_ROTATED)
+    );
+    assert_eq!(list(&app, &owner).await["connections"], json!([]));
+    assert_eq!(start(&app, &owner, &run).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(mock.calls.lock().unwrap().len(), 3);
+    assert_eq!(
+        authorize(&app, &owner, "fixture-other-account").await,
+        "/vault?google_connect=connected"
+    );
+    assert_ne!(list(&app, &owner).await["connections"][0]["id"], id);
+    assert_eq!(start(&app, &owner, &run).await.0, StatusCode::BAD_REQUEST);
+}

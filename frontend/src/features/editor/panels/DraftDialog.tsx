@@ -161,6 +161,10 @@ export function DraftDialog({ flowId }: { flowId: string }) {
               }}
             />
           </label>
+          <p className="mt-1 text-xs text-slate-400">
+            Example: parse incoming JSON text, select and rename fields, then
+            encode the result as JSON text.
+          </p>
           <p className="text-xs">{bytes} / 2000 bytes</p>
           <label className="my-3 flex gap-2 text-sm">
             <input

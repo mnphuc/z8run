@@ -246,11 +246,17 @@ authentication-header masking are outside the supported subset:
   translates it to a data-only Mapper, never evaluates it. Missing values
   become JSON null; booleans, numbers, strings, arrays, and objects retain
   their JSON types. Other expressions and mappings remain unsupported.
+- **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
+  and **Response Data: First Entry JSON** (the default), also works without a
+  separate Respond to Webhook node. The converter adds a z8run response node
+  and preserves a literal HTTP status in the Webhook options. Other response
+  formats and custom options remain unsupported.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
@@ -479,11 +485,14 @@ or runs a flow.
 
 A proposal contains `nodes` with `id`, `label` and an `operation`
 (`{"kind":"pass"}`, `{"kind":"literal","value":...}`,
-`{"kind":"extract","path":"field.subfield"}`, or
+`{"kind":"extract","path":"field.subfield"}`,
+`{"kind":"parse_json"}`, `{"kind":"stringify_json"}`, or
 `{"kind":"map_fields","mappings":[{"from":"customer.name","to":"name"}]}`)
 and `edges` with `source` and `target` node IDs. Field mapping selects up
 to eight non-overlapping input paths, renames them to unique flat keys, and
-omits missing fields and all unmapped data. Unknown operations, vault references,
+omits missing fields and all unmapped data. JSON parse and stringify use the
+local JSON Transform node; stringify leaves existing strings as-is.
+Unknown operations, vault references,
 invalid edges, cycles and stale drafts are rejected. Only the new canvas and
 changed node IDs/edge counts are returned, not replaced credentials or old
 configs. After review, the owner can send the `proposal` and `review_id` from
@@ -509,6 +518,10 @@ operation kinds and wiring, not saved labels, values or credentials. Unchanged
 operations can be filled back in locally. Model output is treated as untrusted;
 the API returns a validated preview only, with an ownership and revision
 check after the response. It does not save or run the proposal.
+
+To verify a configured provider with one synthetic prompt, see
+[the disposable AI draft probe](crates/z8run-api/AI_DRAFT_VERIFICATION.md).
+It requires explicit opt-in and defaults to preview only.
 
 
 `z8run validate graph.json` returns a failing exit code on malformed JSON,

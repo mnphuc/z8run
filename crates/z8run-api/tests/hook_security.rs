@@ -1397,6 +1397,195 @@ async fn check_ai_field_mapping_execution(
     run(json!("An"), "new-tail").await;
 }
 
+async fn check_ai_json_text_round_trip(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    owner: &str,
+) {
+    use z8run_core::engine::EngineEvent;
+    let flow = create_flow(app, owner, vec![], vec![]).await;
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    let path = format!("/api/v1/flows/{flow}");
+    let generate_path = format!("{path}/drafts/generate");
+    let apply_path = format!("{path}/drafts/apply");
+    let generate = |saved: Value, intent: &str| {
+        json!({
+            "base_updated_at": saved["updated_at"], "intent": intent, "allow_model_request": true,
+            "instruction":"Read the built-in triggered flag, encode it as JSON text, then decode it",
+        })
+    };
+    let (status, old) = send(app, "GET", &path, Some(owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let proposed = json!({"nodes":[
+        {"id":"read","label":"Read triggered","operation":{"kind":"extract","path":"triggered"}},
+        {"id":"encode","label":"Encode JSON","operation":{"kind":"stringify_json"}},
+        {"id":"decode","label":"Decode JSON","operation":{"kind":"parse_json"}}
+    ], "edges":[{"source":"read","target":"encode"},{"source":"encode","target":"decode"}]});
+    let mut invalid = proposed.clone();
+    invalid["nodes"][2]["operation"]["code"] = "not allowed".into();
+    model.push(invalid);
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &generate_path,
+            Some(owner),
+            Some(generate(old.clone(), "create"))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST,
+    );
+    model.push(proposed);
+    let (status, draft) = send(
+        app,
+        "POST",
+        &generate_path,
+        Some(owner),
+        Some(generate(old, "create")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(
+        draft["canvas_nodes"][1]["data"]["config"],
+        json!({"action":"stringify"})
+    );
+    assert_eq!(
+        draft["canvas_nodes"][2]["data"]["config"],
+        json!({"action":"parse"})
+    );
+    let approve = |draft: Value, confirmed: bool| {
+        json!({
+            "confirmed":confirmed, "review_id":draft["review_id"], "proposal":draft["proposal"],
+        })
+    };
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(owner),
+            Some(approve(draft.clone(), false))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST,
+    );
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(owner),
+            Some(approve(draft, true))
+        )
+        .await
+        .0,
+        StatusCode::OK,
+    );
+    assert!(state
+        .executions
+        .get_history(flow_id, 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let run = |output: &'static str, expected: Value| {
+        let mut events = state.engine.subscribe_events();
+        let flow = &flow;
+        async move {
+            let (status, started) = deploy(app, owner, flow).await;
+            assert_eq!(status, StatusCode::OK, "{started}");
+            let id = uuid::Uuid::parse_str(started["node_map"][output].as_str().unwrap()).unwrap();
+            let trace = uuid::Uuid::parse_str(started["trace_id"].as_str().unwrap()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                let mut observed = None;
+                loop {
+                    match events.recv().await.unwrap() {
+                        EngineEvent::NodeCompleted {
+                            flow_id: work,
+                            node_id,
+                            output_preview,
+                            ..
+                        } if work == flow_id && node_id == id => observed = output_preview,
+                        EngineEvent::FlowCompleted { trace_id, .. } if trace_id == trace => {
+                            assert_eq!(observed, Some(expected));
+                            break;
+                        }
+                        EngineEvent::FlowError {
+                            trace_id, error, ..
+                        } if trace_id == trace => panic!("{error}"),
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                await_execution(app, owner, flow, &started["trace_id"]).await["status"],
+                "completed"
+            );
+        }
+    };
+    run("decode", json!(true)).await;
+
+    let (_, saved) = send(app, "GET", &path, Some(owner), None).await;
+    model.push(json!({"nodes":[
+        {"id":"n1","label":"ignored","operation":{"kind":"keep"}},
+        {"id":"n2","label":"ignored","operation":{"kind":"keep"}},
+        {"id":"n3","label":"ignored","operation":{"kind":"keep"}},
+        {"id":"new-text","label":"Final text","operation":{"kind":"stringify_json"}}
+    ], "edges":[{"source":"n1","target":"n2"},{"source":"n2","target":"n3"},{"source":"n3","target":"new-text"}]}));
+    let (status, repair) = send(
+        app,
+        "POST",
+        &generate_path,
+        Some(owner),
+        Some(generate(saved, "repair")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{repair}");
+    let shape = model
+        .calls
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .clone()
+        .unwrap();
+    assert_eq!(
+        shape["nodes"],
+        json!([
+            {"id":"n1","kind":"extract"},{"id":"n2","kind":"stringify_json"},{"id":"n3","kind":"parse_json"}
+        ])
+    );
+    assert!(!shape.to_string().contains("triggered"));
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply_path,
+            Some(owner),
+            Some(approve(repair, true))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        state
+            .executions
+            .get_history(flow_id, 50)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    run("new-text", json!("true")).await;
+}
+
 async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(app, alice, vec![
         trigger("hook", "/saved", json!({})), http_out("reply", 201),
@@ -1449,6 +1638,7 @@ async fn hook_and_flow_ownership_security() {
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;
     check_ai_field_mapping_execution(&app, &state, &model, &alice).await;
+    check_ai_json_text_round_trip(&app, &state, &model, &alice).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

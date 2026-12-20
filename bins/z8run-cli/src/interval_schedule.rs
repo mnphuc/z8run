@@ -1,7 +1,7 @@
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, Utc};
 use clap::Subcommand;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 use z8run_core::{
     engine::{EngineEvent, FlowEngine},
@@ -11,7 +11,7 @@ use z8run_core::{
 };
 use z8run_storage::{
     interval_schedules::{
-        IntervalClaim, IntervalJobOutcome, PgIntervalSchedules, StartedIntervalJob,
+        IntervalClaim, IntervalJobOutcome, PgIntervalSchedules, StartedIntervalJob, Tick,
     },
     postgres::PgStorage,
 };
@@ -59,6 +59,12 @@ pub(crate) enum Action {
     Tick,
     /// Run at most one queued inert job, without replaying any started job
     RunOne,
+    /// Explicitly poll and run this PostgreSQL database's enabled literal schedules
+    RunLoop {
+        /// Delay between passes (each handles at most one receipt and one job)
+        #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u64).range(100..=60_000))]
+        poll_ms: u64,
+    },
 }
 
 pub(crate) async fn run(db_url: Option<String>, action: Action) -> anyhow::Result<()> {
@@ -107,30 +113,76 @@ pub(crate) async fn run(db_url: Option<String>, action: Action) -> anyhow::Resul
             json!({"schedule": schedule, "jobs": jobs})
         }
         Action::Tick => json!(schedules.enqueue_once().await?),
-        Action::RunOne => {
-            // Initialize the only executor this lane may use before claiming.
-            // No API state, provider, plugin, vault, or workflow config loader.
+        Action::RunOne => run_one(&schedules).await?,
+        Action::RunLoop { poll_ms } => return run_loop(&schedules, poll_ms).await,
+    };
+    println!("{result}");
+    Ok(())
+}
+
+async fn run_one(schedules: &PgIntervalSchedules) -> anyhow::Result<Value> {
+    Ok(match schedules.start_one().await? {
+        IntervalClaim::Idle => json!({"state":"idle"}),
+        IntervalClaim::Discarded { id } => json!({"id":id,"state":"interrupted"}),
+        IntervalClaim::Started(job) => {
+            // One fresh engine per claim: the next claim cannot race this
+            // engine's post-terminal bookkeeping. Do not load providers,
+            // plugins, Vault, or ordinary workflow configuration.
             let engine = FlowEngine::new();
             engine
                 .register_node_type(Arc::new(FunctionNodeFactory))
                 .await;
-            match schedules.start_one().await? {
-                IntervalClaim::Idle => json!({"state":"idle"}),
-                IntervalClaim::Discarded { id } => json!({"id":id,"state":"interrupted"}),
-                IntervalClaim::Started(job) => {
-                    let outcome = execute_literal(&engine, &job).await;
-                    if !schedules.finish_started(&job, outcome).await? {
-                        bail!(
-                            "scheduled job outcome could not be recorded; it will not be retried"
-                        );
-                    }
-                    json!({"id":job.id(),"state":outcome.as_str()})
-                }
+            let outcome = execute_literal(&engine, &job).await;
+            if !schedules.finish_started(&job, outcome).await? {
+                bail!("scheduled job outcome could not be recorded; it will not be retried");
             }
+            json!({"id":job.id(),"state":outcome.as_str()})
         }
-    };
-    println!("{result}");
-    Ok(())
+    })
+}
+
+#[cfg(unix)]
+async fn wait_for_stop() -> std::io::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        observed = tokio::signal::ctrl_c() => observed,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_stop() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
+}
+
+async fn run_loop(schedules: &PgIntervalSchedules, poll_ms: u64) -> anyhow::Result<()> {
+    let mut delay = Duration::ZERO;
+    let stop = wait_for_stop();
+    tokio::pin!(stop);
+    loop {
+        // Check signals only between passes. Never drop a claimed job future
+        // halfway through this process's attempt to finish its DB outcome.
+        tokio::select! {
+            biased;
+            observed = &mut stop => return observed.context("scheduler stop signal"),
+            _ = tokio::time::sleep(delay) => {}
+        }
+
+        let polled = schedules.enqueue_once().await?;
+        if delay.is_zero() {
+            println!("{}", json!({"event":"ready"}));
+        }
+        if !matches!(polled.tick, Tick::Idle) {
+            println!("{}", json!({"event":"tick","result":polled}));
+        }
+        let run = run_one(schedules).await?;
+        if run["state"] != "idle" {
+            println!("{}", json!({"event":"run","result":run}));
+        }
+        delay = Duration::from_millis(poll_ms);
+    }
 }
 
 async fn set_enabled(

@@ -4936,6 +4936,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "subtle",
+ "tempfile",
  "thiserror 2.0.20",
  "tokio",
  "tokio-tungstenite",
@@ -5035,6 +5036,7 @@ dependencies = [
  "tracing",
  "uuid",
  "z8run-core",
+ "zeroize",
 ]
 
 [[package]]

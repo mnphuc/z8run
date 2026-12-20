@@ -54,6 +54,8 @@ try {
       body: { service: "migration", count: 3, active: false } },
     { file: "n8n-webhook-projection.json", path: "migration-project-field", httpStatus: 202,
       cases: projectionCases },
+    { file: "n8n-webhook-last-node.json", path: "migration-last-node", httpStatus: 202,
+      body: { service: "migration", count: 3, active: false } },
   ];
   for (const check of checks) {
     const fixture = JSON.parse(await readFile(new URL(`./fixtures/${check.file}`, import.meta.url), "utf8"));
@@ -71,6 +73,7 @@ try {
     for (const item of cases) {
       const response = await post(hookPath, item.input);
       assert.equal(response.status, check.httpStatus);
+      assert.match(response.headers.get("content-type"), /^application\/json\b/);
       assert.deepEqual(await response.json(), item.body);
     }
     console.log(`Converted, imported, started, and exercised ${check.file} in a disposable z8run server.`);

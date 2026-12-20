@@ -78,3 +78,32 @@ at Google.
 See [Google's OAuth web-server guide](https://developers.google.com/identity/protocols/oauth2/web-server),
 [Sheets scopes](https://developers.google.com/workspace/sheets/api/scopes) and
 [Calendar scopes](https://developers.google.com/workspace/calendar/api/auth).
+
+## Optional renewal on manual Start
+
+Operators can enable `Z8_GOOGLE_CONNECT_REFRESH=1` alongside durable storage.
+This is off by default. New connections explicitly ask Google for offline
+consent to the same single read-only scope, but **z8run uses renewal only when
+a signed-in owner presses Start from the configured browser origin**. Bearer-only
+API requests, hooks, schedules, retries and workers cannot renew or use these
+connections. Existing one-hour connections remain online
+only; consent creates a new opaque ID and cannot replace or inherit another
+account's authorization. A successful callback without a refresh token is not
+accepted in this mode; start consent again.
+
+V13 encrypts both access and refresh tokens separately from the generic Vault.
+Secrets, raw provider errors and renewal state stay server-side. Explicitly
+different scopes in refresh replies are rejected; Google can omit the scope
+when unchanged. Google can shorten a grant at any time. z8run limits renewal to
+30 days from consent (or Google's shorter lifetime), and never extends that
+deadline. When Google rejects a grant, connect again and replace the ID on the
+node. Temporary service errors leave the connection unchanged; wait a minute
+before retrying Start. The database serializes concurrent renewal attempts
+and a late response cannot restore a locally removed connection. If Google
+rotates a token but the server loses the response before committing, reconnect
+may still be required. Removing a connection is local, not revocation at
+Google. Disabling refresh prevents use of refresh grants; existing encrypted
+rows remain until removed or expired. Include the V13 grant table in any key
+rotation or removal maintenance. The browser consent handshake still requires
+the same API process; the shared renewal lease is not multi-instance consent
+routing or unattended execution support.

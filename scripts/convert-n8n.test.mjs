@@ -8,6 +8,8 @@ import { convertN8nExport } from "./convert-n8n.mjs";
 const fixture = new URL("./fixtures/n8n-webhook.json", import.meta.url);
 const editFieldsFixture = new URL("./fixtures/n8n-webhook-edit-fields.json", import.meta.url);
 const projectionFixture = new URL("./fixtures/n8n-webhook-projection.json", import.meta.url);
+const lastNodeFixture = new URL("./fixtures/n8n-webhook-last-node.json", import.meta.url);
+const lastNodeExample = () => JSON.parse(readFileSync(lastNodeFixture, "utf8"));
 const example = () => JSON.parse(readFileSync(fixture, "utf8"));
 const editFieldsExample = () => JSON.parse(readFileSync(editFieldsFixture, "utf8"));
 const projectionExample = () => JSON.parse(readFileSync(projectionFixture, "utf8"));
@@ -152,9 +154,63 @@ test("refuses any dynamic behavior beyond one exact data path", () => {
   assert.throws(() => convertN8nExport(workflow), /requires a POST webhook/);
 });
 
+
+test("converts Webhook 2.3 last-node JSON through a generated response node", () => {
+  const w = lastNodeExample();
+  for (const [options, status] of [
+    [undefined, 200], [{}, 200],
+    [{ responseCode: { values: { responseCode: 201 } } }, 201], [w.nodes[0].parameters.options, 202],
+  ]) {
+    const example = lastNodeExample();
+    const p = example.nodes[0].parameters;
+    p.options = options;
+    if (status === 200) delete p.responseData; // n8n's First Entry JSON default
+    example.nodes.reverse();
+    const { canvas_nodes: nodes, canvas_edges: edges } = convertN8nExport(example).flow;
+    assert.deepEqual(nodes.map((n) => n.data.type), ["webhook-trigger", "function", "http-out"]);
+    assert.equal(nodes[0].data.config.path, "/migration-last-node");
+    assert.deepEqual(nodes[1].data.config.outputValue, { service: "migration", count: 3, active: false });
+    assert.equal(nodes[2].data.config.statusCode, status);
+    assert.ok(nodes[2].position.x > nodes[1].position.x);
+    assert.deepEqual(edges.map(({ source, target }) => [source, target]),
+      [[nodes[0].id, nodes[1].id], [nodes[1].id, nodes[2].id]]);
+  }
+});
+
+test("rejects last-node behavior that would change the source webhook's JSON or semantics", () => {
+  const options = (w) => w.nodes[0].parameters.options;
+  const selector = (w) => options(w).responseCode.values;
+  const cases = [
+    [(w) => { w.nodes[0].typeVersion = 2.2; }, /type\/version/],
+    [(w) => { w.nodes[0].parameters.responseData = "allEntries"; }, /First Entry JSON/],
+    [(w) => { w.nodes[0].parameters.responseData = "firstEntryBinary"; }, /First Entry JSON/],
+    [(w) => { w.nodes[0].parameters.responseData = "noData"; }, /First Entry JSON/],
+    [(w) => { w.nodes[0].parameters.responseData = null; }, /First Entry JSON/],
+    [(w) => { w.nodes[0].parameters.authentication = "headerAuth"; }, /no auth/],
+    [(w) => { w.nodes[0].parameters.multipleMethods = true; }, /single method/],
+    [(w) => { options(w).responseHeaders = { entries: [{ name: "X-Test", value: "test" }] }; }, /no other options/],
+    [(w) => { options(w).rawBody = true; }, /no other options/],
+    [(w) => { options(w).noResponseBody = true; }, /no other options/],
+    [(w) => { options(w).responseCode = 201; }, /literal response code/],
+    [(w) => { selector(w).customCode = "={{ 201 }}"; }, /literal response code/],
+    [(w) => { selector(w).customCode = 204; }, /permits a body/],
+    [(w) => { selector(w).responseCode = 201; }, /literal response code/],
+    [(w) => { w.nodes[1] = projectionExample().nodes[1]; }, /manual assignments/],
+    [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained input/],
+    [(w) => { w.nodes[1].parameters.assignments.assignments[0].value = "={{ $json.body.secret }}"; }, /expression/],
+    [(w) => { w.nodes.push(editFieldsExample().nodes[2]); }, /type\/version/],
+    [(w) => { w.connections.Webhook.main[0].push(w.connections.Webhook.main[0][0]); }, /single main connection/],
+  ];
+  for (const [mutate, error] of cases) {
+    const workflow = lastNodeExample();
+    mutate(workflow);
+    assert.throws(() => convertN8nExport(workflow), error);
+  }
+});
+
 test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [lastNodeFixture, lastNodeExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

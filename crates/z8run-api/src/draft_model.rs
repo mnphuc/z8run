@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use serde_json::{json, Value};
 use z8run_core::egress::{EgressClient, EgressPolicy};
 
-const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, {\"kind\":\"extract\",\"path\":\"field.subfield\"}, or {\"kind\":\"map_fields\",\"mappings\":[{\"from\":\"field.subfield\",\"to\":\"output_key\"}]}. A map_fields operation selects and renames only its 1 to 8 fields, with distinct flat output keys and non-overlapping source paths. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
+const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, {\"kind\":\"extract\",\"path\":\"field.subfield\"}, {\"kind\":\"parse_json\"}, {\"kind\":\"stringify_json\"}, or {\"kind\":\"map_fields\",\"mappings\":[{\"from\":\"field.subfield\",\"to\":\"output_key\"}]}. parse_json decodes a JSON string; stringify_json encodes a JSON value, leaving an existing string unchanged. A map_fields operation selects and renames only its 1 to 8 fields, with distinct flat output keys and non-overlapping source paths. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
 const RESPONSE_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -170,6 +170,9 @@ mod tests {
                 assert_eq!(sent["model"], "fixture-model");
                 assert_eq!(sent["max_tokens"], 2048);
                 assert_eq!(sent["response_format"]["type"], "json_object");
+                let system = sent["messages"][0]["content"].as_str().unwrap();
+                assert!(system.contains(r#"{"kind":"parse_json"}"#));
+                assert!(system.contains(r#"{"kind":"stringify_json"}"#));
                 assert!(sent["messages"][1]["content"]
                     .as_str()
                     .unwrap()

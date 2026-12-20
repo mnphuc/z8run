@@ -617,6 +617,7 @@ async fn start_flow(
     axum::Extension(claims): axum::Extension<Claims>,
     Path(id): Path<Uuid>,
     Query(options): Query<StartOptions>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut stored_flow = state
         .storage
@@ -655,7 +656,8 @@ async fn start_flow(
     } else {
         crate::google_connect::bind_manual(
             &mut exec_flow,
-            claims.sub,
+            &claims,
+            &headers,
             state.google_connect.as_deref(),
         ).await?;
     }

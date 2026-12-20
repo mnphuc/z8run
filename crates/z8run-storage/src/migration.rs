@@ -571,6 +571,18 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
             .execute(&mut *tx)
             .await?;
     }
+    let applied_v13: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 13")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v13.is_none() {
+        for statement in split_statements(crate::google_grants::refresh::PG_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (13, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
 
     Ok(())
@@ -785,6 +797,19 @@ pub async fn run_sqlite_migrations(pool: &sqlx::SqlitePool) -> Result<(), Storag
             sqlx::query(&statement).execute(&mut *tx).await?;
         }
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?1)")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let applied_v13: Option<(i64,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 13")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v13.is_none() {
+        for statement in split_statements(crate::google_grants::refresh::SQLITE_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (13, ?1)")
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;

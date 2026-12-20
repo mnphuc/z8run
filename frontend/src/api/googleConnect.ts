@@ -8,6 +8,7 @@ export interface GoogleConnection {
   id: string;
   capability: GoogleCapability;
   expires_at: string;
+  renewable?: boolean;
 }
 
 export const googleConnectApi = {
@@ -15,6 +16,7 @@ export const googleConnectApi = {
     api.get("google-connect", { retry: 0 }).json<{
       enabled: boolean;
       storage?: GoogleConnectionStorage;
+      refresh_enabled?: boolean;
       connections: GoogleConnection[];
     }>(),
   begin: (capability: GoogleCapability) =>

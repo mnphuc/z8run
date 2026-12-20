@@ -318,8 +318,9 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
             .await.0,
         StatusCode::OK
     );
+    let ranges = "Sheet1!A1:B2\nInputs!C1:C3";
     let node = |token| json!({"id":"sheets","data":{"type":"google-sheets",
-        "config":{"spreadsheetId":"book_123","range":"Sheet1!A1:B2","token":token}}});
+        "config":{"spreadsheetId":"book_123","range":ranges,"token":token}}});
     let id = create_flow(app, alice, vec![node(reference)], vec![]).await;
     let path = format!("/api/v1/flows/{id}");
     assert_eq!(
@@ -330,11 +331,13 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
     let (status, persisted) = send(app, "GET", &path, Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["range"], ranges);
     assert!(!persisted.to_string().contains(fixture_token));
 
     let (status, exported) = send(app, "GET", &format!("{path}/export"), Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["range"], ranges);
     assert!(!exported.to_string().contains(fixture_token));
     let (status, imported) = send(
         app, "POST", "/api/v1/flows/import", Some(alice), Some(exported.clone())

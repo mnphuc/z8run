@@ -213,10 +213,11 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     mono: true,
   },
   "google-sheets:range": {
-    type: "text",
-    placeholder: "Sheet1!A1:B20",
-    hint: "Use a fixed A1 or R1C1 range.",
+    type: "textarea",
+    placeholder: "Sheet1!A1:B10",
+    hint: "Enter up to eight fixed A1 or R1C1 ranges, one per line.",
     mono: true,
+    rows: 3,
   },
   "google-sheets:valueRenderOption": {
     type: "select",

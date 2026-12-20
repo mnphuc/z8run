@@ -1326,4 +1326,112 @@ async fn hook_and_flow_ownership_security() {
     .await;
     let (status, body) = deploy(&app, &alice, &dup).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "duplicate routes: {body}");
+    check_facebook_pages_vault_routes(&app, &state, &alice, &bob).await;
+}
+
+async fn check_facebook_pages_vault_routes(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    use std::sync::Mutex;
+    use z8run_core::engine::{NodeExecutor, NodeExecutorFactory};
+    use z8run_core::error::{Z8Error, Z8Result};
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<Value>>);
+
+    #[async_trait::async_trait]
+    impl NodeExecutorFactory for Capture {
+        async fn create(&self, config: Value) -> Z8Result<Box<dyn NodeExecutor>> {
+            self.0.lock().unwrap().push(config);
+            // Stop here; this API test never makes a Graph request.
+            Err(Z8Error::Internal(
+                "fixture capture stopped execution".into(),
+            ))
+        }
+
+        fn node_type(&self) -> &str {
+            "facebook-pages"
+        }
+    }
+
+    let capture = Arc::new(Capture::default());
+    state.engine.register_node_type(capture.clone()).await;
+    let fixture_token = "nonsecret_local_meta_fixture";
+    let reference = "vault:facebook-fixture";
+    let nodes = |token: &str| {
+        vec![json!({"id":"page","data":{"type":"facebook-pages",
+            "config":{"pageId":"12345678901234567890123","token":token}}})]
+    };
+    let flow = create_flow(app, alice, nodes(""), vec![]).await;
+    let detail = format!("/api/v1/flows/{flow}");
+    let import = |token: &str| json!({"flow":{"name":"Page demo","canvas_nodes":nodes(token),"canvas_edges":[]}});
+    let import_path = "/api/v1/flows/import";
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            &detail,
+            Some(alice),
+            Some(json!({"canvas_nodes":nodes(fixture_token)}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            import_path,
+            Some(alice),
+            Some(import(fixture_token))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            "/api/v1/vault",
+            Some(alice),
+            Some(json!({"key":"facebook-fixture","value":fixture_token}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    save_canvas(app, alice, &flow, nodes(reference), vec![]).await;
+
+    let (status, detail_body) = send(app, "GET", &detail, Some(alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        detail_body["canvas_nodes"][0]["data"]["config"]["token"],
+        reference
+    );
+    assert!(!detail_body.to_string().contains(fixture_token));
+
+    let (status, bob_flow) =
+        send(app, "POST", import_path, Some(bob), Some(import(reference))).await;
+    assert_eq!(status, StatusCode::OK, "{bob_flow}");
+    let bob_flow = bob_flow["id"].as_str().unwrap();
+    for (who, flow) in [(alice, flow.as_str()), (bob, bob_flow)] {
+        let (status, started) = deploy(app, who, flow).await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        assert_eq!(
+            await_execution(app, who, flow, &started["trace_id"]).await["status"],
+            "error"
+        );
+    }
+    {
+        let configs = capture.0.lock().unwrap();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0]["token"], fixture_token);
+        assert_eq!(configs[1]["token"], reference);
+    }
+    state
+        .engine
+        .register_node_type(Arc::new(
+            z8run_core::nodes::facebook_pages::FacebookPagesNodeFactory,
+        ))
+        .await;
 }

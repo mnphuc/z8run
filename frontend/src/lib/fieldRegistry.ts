@@ -118,6 +118,26 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "facebook-pages:pageId": {
+    type: "text",
+    placeholder: "Numeric Facebook Page ID",
+    hint: "Enter the ID as text, not a handle or URL.",
+    mono: true,
+  },
+  "facebook-pages:token": {
+    type: "text",
+    placeholder: "vault:facebook-page-read",
+    hint: "Required Vault reference to a Facebook Page access token.",
+    mono: true,
+  },
+  "facebook-pages:timeout": {
+    type: "number-unit",
+    min: 100,
+    max: 15000,
+    defaultValue: 5000,
+    unit: "ms",
+  },
+
   "github-issues:action": {
     type: "select",
     defaultValue: "list",

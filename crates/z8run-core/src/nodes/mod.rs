@@ -15,6 +15,7 @@ pub mod database;
 pub mod debug;
 pub mod delay;
 pub mod embeddings;
+pub mod facebook_pages;
 pub mod filter;
 pub mod function;
 pub mod github_issues;
@@ -99,6 +100,11 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         .await;
     engine
         .register_node_type(Arc::new(mqtt::MqttNodeFactory) as Arc<dyn NodeExecutorFactory>)
+        .await;
+    engine
+        .register_node_type(
+            Arc::new(facebook_pages::FacebookPagesNodeFactory) as Arc<dyn NodeExecutorFactory>
+        )
         .await;
     engine
         .register_node_type(

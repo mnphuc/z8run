@@ -268,6 +268,26 @@ fn validate_github_issues_token(data: &serde_json::Value) -> Result<(), ApiError
     Ok(())
 }
 
+/// Facebook credentials are entered in Vault, not stored in editable canvases.
+fn validate_facebook_pages_token(data: &serde_json::Value) -> Result<(), ApiError> {
+    let kind = data["type"].as_str().or_else(|| data["nodeType"].as_str());
+    if kind == Some("facebook-pages")
+        && data["config"].get("token").is_some_and(|token| {
+            !token.as_str().is_some_and(|value| {
+                value.is_empty()
+                    || value
+                        .strip_prefix("vault:")
+                        .is_some_and(|key| !key.trim().is_empty())
+            })
+        })
+    {
+        return Err(ApiError::bad_request(
+            "Facebook Pages: use a Vault reference for the Page access token",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates the structural shape of a canvas payload before it is stored.
 ///
 /// Catches malformed data early with actionable errors instead of letting it
@@ -307,6 +327,7 @@ fn validate_canvas(payload: &serde_json::Value) -> Result<(), ApiError> {
                 )));
             }
             validate_github_issues_token(data)?;
+            validate_facebook_pages_token(data)?;
         }
     }
 
@@ -854,6 +875,7 @@ pub(crate) async fn canvas_to_flow_with_vault(
         let canvas_id = canvas_node["id"].as_str().unwrap_or("unknown").to_string();
         let data = &canvas_node["data"];
         validate_github_issues_token(data)?;
+        validate_facebook_pages_token(data)?;
 
         // Extract the node type (try "type" first, then "nodeType" for curl-created nodes)
         let node_type_str = data["type"]
@@ -1677,6 +1699,7 @@ async fn import_flow(
         "debug",
         "delay",
         "embeddings",
+        "facebook-pages",
         "filter",
         "function",
         "github-issues",
@@ -1713,6 +1736,7 @@ async fn import_flow(
 
         for node in canvas_nodes {
             validate_github_issues_token(&node["data"])?;
+            validate_facebook_pages_token(&node["data"])?;
             let node_type = node["data"]["type"].as_str().unwrap_or("unknown");
             // VALID_NODE_TYPES covers the built-ins, which are known at compile
             // time. WASM plugins are registered at startup and cannot be in a

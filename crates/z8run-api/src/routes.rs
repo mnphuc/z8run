@@ -874,20 +874,29 @@ fn collect_hook_routes(stored: &Flow) -> Result<Vec<HookRoute>, ApiError> {
         let config = &data["config"];
         let method = config["method"].as_str().unwrap_or("POST").to_uppercase();
         let path = normalize_hook_path(config["path"].as_str().unwrap_or("/"));
-
-        if let Some(existing) = routes.iter().find(|r| r.method == method && r.path == path) {
-            return Err(ApiError::bad_request(format!(
-                "Duplicate hook route {method} {path}: declared by nodes '{}' and '{node_id}'",
-                existing.node_id
-            )));
+        let facebook = config["authType"].as_str() == Some(crate::facebook_hook::AUTH_TYPE);
+        if facebook
+            && (node_type == "http-in"
+                || method != "POST"
+                || crate::facebook_hook::Config::read(config).is_none())
+        {
+            return Err(ApiError::bad_request(crate::facebook_hook::CONFIG_ERROR));
         }
 
-        routes.push(HookRoute {
-            method,
-            path,
-            node_id: node_id.to_string(),
-            node_type: node_type.to_string(),
-        });
+        for method in std::iter::once(method).chain(facebook.then(|| "GET".to_string())) {
+            if let Some(existing) = routes.iter().find(|r| r.method == method && r.path == path) {
+                return Err(ApiError::bad_request(format!(
+                    "Duplicate hook route {method} {path}: declared by nodes '{}' and '{node_id}'",
+                    existing.node_id
+                )));
+            }
+            routes.push(HookRoute {
+                method,
+                path: path.clone(),
+                node_id: node_id.to_string(),
+                node_type: node_type.to_string(),
+            });
+        }
     }
 
     Ok(routes)
@@ -1039,6 +1048,15 @@ pub(crate) async fn canvas_to_flow_with_vault(
         if let Some(config) = data.get("config") {
             let mut value = config.clone();
             crate::google_connect::strip_empty_reference(node_type_str, &mut value);
+            if is_hook_trigger(node_type_str)
+                && value["authType"].as_str() == Some(crate::facebook_hook::AUTH_TYPE)
+            {
+                if let Some(config) = value.as_object_mut() {
+                    // Only the HTTP handler resolves these Vault keys.
+                    config.remove("authToken");
+                    config.remove("facebookVerifyToken");
+                }
+            }
             let value = match vault {
                 Some(vault) => resolve_vault_refs(value, user_id, vault).await,
                 None => value,
@@ -1514,7 +1532,7 @@ async fn hook_handler(
     method: axum::http::Method,
     headers: HeaderMap,
     body: String,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     // Extract flow_id and optional sub-path
     let flow_id_str = match params.get("flow_id") {
         Some(id) => id,
@@ -1522,7 +1540,8 @@ async fn hook_handler(
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": "Missing flow_id"})),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -1532,7 +1551,8 @@ async fn hook_handler(
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": format!("Invalid flow_id: {}", flow_id_str)})),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -1570,14 +1590,16 @@ async fn hook_handler(
                 Json(serde_json::json!({
                     "error": "No matching hook route for this flow, method, and path"
                 })),
-            );
+            )
+                .into_response();
         }
         Err(e) => {
             error!(error = %e, "Failed to look up hook route");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "Internal error"})),
-            );
+            )
+                .into_response();
         }
     };
     let owner_id = hook.user_id;
@@ -1590,14 +1612,16 @@ async fn hook_handler(
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({"error": "Flow is not deployed"})),
-            );
+            )
+                .into_response();
         }
         Err(e) => {
             error!(error = %e, "Failed to load deployment snapshot");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "Internal error"})),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -1608,20 +1632,55 @@ async fn hook_handler(
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "Deployed trigger not found"})),
-        );
+        )
+            .into_response();
     };
-    if let Err(rejection) = authorize_trigger(
-        &trigger_config,
-        &headers,
-        &body,
-        owner_id,
-        state.vault.as_ref(),
-    )
-    .await
-    {
-        info!(flow_id = %flow_id, node_id = %hook.node_id, "Hook rejected by trigger auth policy");
-        return rejection;
-    }
+    let facebook = trigger_config["authType"].as_str() == Some(crate::facebook_hook::AUTH_TYPE);
+    let facebook_body = if facebook {
+        let reject = |(status, message)| {
+            (status, Json(serde_json::json!({"error": message}))).into_response()
+        };
+        let Some(config) = crate::facebook_hook::Config::read(&trigger_config) else {
+            return reject((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                crate::facebook_hook::CONFIG_ERROR,
+            ));
+        };
+        if method == axum::http::Method::GET {
+            return match config
+                .challenge(&query_params, owner_id, state.vault.as_ref())
+                .await
+            {
+                Ok(challenge) => (StatusCode::OK, challenge.to_string()).into_response(),
+                Err(rejection) => reject(rejection),
+            };
+        }
+        if method != axum::http::Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        match config
+            .authenticate(&headers, body.as_bytes(), owner_id, state.vault.as_ref())
+            .await
+        {
+            Ok(Some(payload)) => Some(payload),
+            Ok(None) => return (StatusCode::OK, "EVENT_RECEIVED").into_response(),
+            Err(rejection) => return reject(rejection),
+        }
+    } else {
+        if let Err(rejection) = authorize_trigger(
+            &trigger_config,
+            &headers,
+            &body,
+            owner_id,
+            state.vault.as_ref(),
+        )
+        .await
+        {
+            info!(flow_id = %flow_id, node_id = %hook.node_id, "Hook rejected by trigger auth policy");
+            return rejection.into_response();
+        }
+        None
+    };
 
     // Bound concurrent executions per flow (A-06). The slot is held until this
     // handler returns; by then the execution has finished or been cancelled.
@@ -1630,7 +1689,8 @@ async fn hook_handler(
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({"error": "Too many concurrent executions for this flow"})),
-        );
+        )
+            .into_response();
     };
 
     // Build executable flow (vault refs resolved under the flow owner)
@@ -1644,12 +1704,16 @@ async fn hook_handler(
     {
         Ok(result) => result,
         Err(e) => {
+            if facebook {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
             return (
                 StatusCode::BAD_REQUEST,
                 Json(
                     serde_json::json!({"error": format!("Failed to compile flow: {}", e.message)}),
                 ),
-            );
+            )
+                .into_response();
         }
     };
 
@@ -1660,43 +1724,41 @@ async fn hook_handler(
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "Deployed trigger not found"})),
-        );
+        )
+            .into_response();
     };
     restrict_to_trigger(&mut exec_flow, trigger_id);
 
-    // Parse body as JSON (or wrap raw string)
-    let body_json: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| {
-        if body.is_empty() {
-            serde_json::json!(null)
-        } else {
-            serde_json::json!(body)
-        }
-    });
-
-    // Convert headers to JSON map
-    let headers_json: serde_json::Map<String, serde_json::Value> = headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|v| (name.to_string(), serde_json::Value::String(v.to_string())))
-        })
-        .collect();
-
-    // Convert query params to JSON
-    let query_json: serde_json::Value =
-        serde_json::to_value(&query_params).unwrap_or(serde_json::json!({}));
-
-    // Create the trigger message with real HTTP data
     let trace_id = Uuid::now_v7();
-    let trigger_payload = serde_json::json!({
-        "method": method_str,
-        "path": sub_path,
-        "headers": headers_json,
-        "query": query_json,
-        "body": body_json,
-    });
+    let trigger_payload = if let Some(body) = facebook_body {
+        // Do not copy verification tokens, signatures or unrelated request metadata.
+        serde_json::json!({"method": "POST", "path": sub_path, "body": body})
+    } else {
+        let body_json: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+            if body.is_empty() {
+                serde_json::json!(null)
+            } else {
+                serde_json::json!(body)
+            }
+        });
+        let headers_json: serde_json::Map<String, serde_json::Value> = headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|v| (name.to_string(), serde_json::Value::String(v.to_string())))
+            })
+            .collect();
+        let query_json = serde_json::to_value(&query_params).unwrap_or(serde_json::json!({}));
+        serde_json::json!({
+            "method": method_str,
+            "path": sub_path,
+            "headers": headers_json,
+            "query": query_json,
+            "body": body_json,
+        })
+    };
 
     let trigger_msg = FlowMessage::new(Uuid::nil(), "hook", trigger_payload, trace_id);
 
@@ -1723,15 +1785,29 @@ async fn hook_handler(
         Err(e) => {
             state.webhook_responders.write().await.remove(&trace_id);
             error!(error = %e, "Failed to execute flow");
+            if facebook {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": format!("Flow execution failed: {}", e)})),
-            );
+            )
+                .into_response();
         }
     }
 
     // Wait for the response from http-out (with timeout)
-    await_flow_response(flow_id, trace_id, rx, &state).await
+    let response = await_flow_response(flow_id, trace_id, rx, &state).await;
+    if facebook {
+        // A workflow's response data need not be disclosed to the sender.
+        if response.0.is_success() {
+            (StatusCode::OK, "EVENT_RECEIVED").into_response()
+        } else {
+            StatusCode::BAD_GATEWAY.into_response()
+        }
+    } else {
+        response.into_response()
+    }
 }
 
 /// Shared logic: waits for the oneshot response from http-out node.

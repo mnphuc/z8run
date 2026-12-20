@@ -10,6 +10,7 @@ mod drafts;
 pub mod error;
 mod error_workflow;
 pub mod execution_recorder;
+mod facebook_hook;
 mod google_connect;
 pub mod hook_limits;
 mod job_worker;
@@ -123,7 +124,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let router = router.fallback(ui::serve);
 
     router
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                // The Meta verification challenge carries its token in the query string.
+                tracing::debug_span!(
+                    "request",
+                    method = %request.method(),
+                    path = request.uri().path()
+                )
+            }),
+        )
         .merge(google_connect::callback_routes(state.clone()))
         .layer(build_cors_layer())
         .with_state(state)

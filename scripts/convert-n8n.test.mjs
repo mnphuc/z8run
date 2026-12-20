@@ -7,6 +7,8 @@ import { convertN8nExport } from "./convert-n8n.mjs";
 
 const fixture = new URL("./fixtures/n8n-webhook.json", import.meta.url);
 const editFieldsFixture = new URL("./fixtures/n8n-webhook-edit-fields.json", import.meta.url);
+const multiProjectionFixture = new URL("./fixtures/n8n-webhook-multi-projection.json", import.meta.url);
+const multiProjectionExample = () => JSON.parse(readFileSync(multiProjectionFixture, "utf8"));
 const projectionFixture = new URL("./fixtures/n8n-webhook-projection.json", import.meta.url);
 const lastNodeFixture = new URL("./fixtures/n8n-webhook-last-node.json", import.meta.url);
 const lastNodeExample = () => JSON.parse(readFileSync(lastNodeFixture, "utf8"));
@@ -71,7 +73,7 @@ test("rejects Edit Fields semantics that cannot be preserved", () => {
     [(w) => { assignments(w)[0].name = "__proto__"; }, /field names/],
     [(w) => { assignments(w)[0].name = assignments(w)[1].name; }, /field names/],
     [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained input/],
-    [(w) => { w.nodes[1].parameters.mode = "raw"; }, /one fixed body field/],
+    [(w) => { w.nodes[1].parameters.mode = "raw"; }, /1–8 fixed body fields/],
     [(w) => { w.nodes[1].parameters.options.ignoreConversionErrors = true; }, /custom options/],
     [(w) => { w.nodes[1].typeVersion = 3.2; }, /versions 3.3/],
     [(w) => { w.nodes[2].parameters.respondWith = "allIncomingItems"; }, /First Incoming Item/],
@@ -123,7 +125,36 @@ test("translates a single fixed JSON projection to a Mapper without preserving e
   assert.ok(!JSON.stringify(result).includes("$json"));
 });
 
-test("refuses any dynamic behavior beyond one exact data path", () => {
+test("projects multiple body fields to unique flat keys without carrying an expression", () => {
+  const result = convertN8nExport(multiProjectionExample());
+  assert.deepEqual(result.flow.canvas_nodes[1].data.config, {
+    mappings: [
+      { from: "body.id", to: "request-id", default: null },
+      { from: "body.value", to: "result", default: null },
+      { from: "body.enabled", to: "enabled", default: null },
+    ],
+    passThrough: false,
+  });
+  assert.ok(!JSON.stringify(result).includes("$json"));
+});
+
+test("rejects duplicates, extra syntax, and more than eight projection entries", () => {
+  const item = (key) => '"' + key + '": $json.body?.value ?? null';
+  const compile = (inside) => {
+    const workflow = multiProjectionExample();
+    workflow.nodes[1].parameters.jsonOutput = "={{ ({" + inside + "}) }}";
+    return convertN8nExport(workflow);
+  };
+  const maximum = Array.from({ length: 8 }, (_, i) => item("field" + i));
+  assert.equal(compile(maximum.join(",")).flow.canvas_nodes[1].data.config.mappings.length, 8);
+  for (const invalid of [
+    "", maximum.concat(item("extra")).join(","), [item("field"), item("field")].join(","),
+    item("field") + ",", item("a") + ', "fromQuery": $json.query?.field ?? null',
+    item("a") + ', ...$json.body', item("a") + ', "constructor": $json.body?.id ?? null',
+  ]) assert.throws(() => compile(invalid), /1–8 fixed body fields/);
+});
+
+test("refuses dynamic behavior beyond the fixed body-key grammar", () => {
   const cases = [
     '={{ ({ "result": $json.body?.value || null }) }}',
     '={{ ({ "result": $json.body?.value ?? (1+1) }) }}',
@@ -138,7 +169,7 @@ test("refuses any dynamic behavior beyond one exact data path", () => {
   for (const jsonOutput of cases) {
     const workflow = projectionExample();
     workflow.nodes[1].parameters.jsonOutput = jsonOutput;
-    assert.throws(() => convertN8nExport(workflow), /one fixed body field/);
+    assert.throws(() => convertN8nExport(workflow), /1–8 fixed body fields/);
   }
   for (const mutate of [
     (w) => { w.nodes[1].parameters.includeOtherFields = true; },
@@ -147,7 +178,7 @@ test("refuses any dynamic behavior beyond one exact data path", () => {
   ]) {
     const workflow = projectionExample();
     mutate(workflow);
-    assert.throws(() => convertN8nExport(workflow), /one fixed body field/);
+    assert.throws(() => convertN8nExport(workflow), /1–8 fixed body fields/);
   }
   const workflow = projectionExample();
   workflow.nodes[0].parameters.httpMethod = "GET";
@@ -210,7 +241,7 @@ test("rejects last-node behavior that would change the source webhook's JSON or 
 
 test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [lastNodeFixture, lastNodeExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [lastNodeFixture, lastNodeExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

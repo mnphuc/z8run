@@ -54,6 +54,16 @@ try {
       body: { service: "migration", count: 3, active: false } },
     { file: "n8n-webhook-projection.json", path: "migration-project-field", httpStatus: 202,
       cases: projectionCases },
+    { file: "n8n-webhook-multi-projection.json", path: "migration-project-fields", httpStatus: 202,
+      cases: [
+        { input: { ignored: true }, body: { "request-id": null, result: null, enabled: null } },
+        { input: { id: "req-7", value: [0, false, null], enabled: false, ignored: true },
+          body: { "request-id": "req-7", result: [0, false, null], enabled: false } },
+        { input: { id: "", value: { nested: [false, 2] }, enabled: 0 },
+          body: { "request-id": "", result: { nested: [false, 2] }, enabled: 0 } },
+        { input: { id: null, value: "{{ 1 + 1 }}", enabled: true },
+          body: { "request-id": null, result: "{{ 1 + 1 }}", enabled: true } },
+      ] },
     { file: "n8n-webhook-last-node.json", path: "migration-last-node", httpStatus: 202,
       body: { service: "migration", count: 3, active: false } },
   ];

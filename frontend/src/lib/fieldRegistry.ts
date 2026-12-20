@@ -118,6 +118,59 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "github-issues:action": {
+    type: "select",
+    defaultValue: "list",
+    options: [
+      { value: "list", label: "List repository issues" },
+      { value: "get", label: "Get one issue" },
+    ],
+  },
+  "github-issues:owner": {
+    type: "text",
+    placeholder: "GitHub user or organization",
+  },
+  "github-issues:repository": {
+    type: "text",
+    placeholder: "Repository name (not a URL)",
+  },
+  "github-issues:state": {
+    type: "select",
+    defaultValue: "open",
+    options: [
+      { value: "open", label: "Open (List)" },
+      { value: "closed", label: "Closed (List)" },
+      { value: "all", label: "All (List)" },
+    ],
+  },
+  "github-issues:page": { type: "number", min: 1, max: 100, defaultValue: 1 },
+  "github-issues:perPage": {
+    type: "number",
+    min: 1,
+    max: 50,
+    defaultValue: 20,
+  },
+  "github-issues:issueNumber": {
+    type: "number",
+    min: 1,
+    max: 2147483647,
+    defaultValue: 1,
+    hint: "Used for Get.",
+  },
+  "github-issues:token": {
+    type: "text",
+    placeholder: "vault:github-read",
+    hint: "Vault reference only. Leave blank for public repositories.",
+    mono: true,
+  },
+  "github-issues:timeout": {
+    type: "number-unit",
+    min: 100,
+    max: 15000,
+    defaultValue: 5000,
+    unit: "ms",
+  },
+
   // ─── JSON Transform ────────────────────────────────────────────
   "json:action": {
     type: "select",

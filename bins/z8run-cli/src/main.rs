@@ -292,6 +292,29 @@ type Backends = (
     Arc<dyn z8run_storage::job_queue::JobQueue>,
 );
 
+/// Split producers/consumers only for a shared PostgreSQL database. Keep
+/// legacy 1/0 values for single-process installations.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManualQueueMode {
+    Disabled,
+    Local,
+    Api,
+    Worker,
+}
+
+impl ManualQueueMode {
+    fn parse(value: Option<&str>, postgres: bool) -> anyhow::Result<Self> {
+        match value {
+            None | Some("" | "0") => Ok(Self::Disabled),
+            Some("1") => Ok(Self::Local),
+            Some("api") if postgres => Ok(Self::Api),
+            Some("worker") if postgres => Ok(Self::Worker),
+            Some("api" | "worker") => anyhow::bail!("Separate queue roles require PostgreSQL"),
+            _ => anyhow::bail!("Z8_MANUAL_QUEUE must be 0, 1, api, or worker"),
+        }
+    }
+}
+
 /// Start the z8run server.
 async fn cmd_serve(
     port: u16,
@@ -330,6 +353,15 @@ async fn cmd_serve(
 
     // Initialize storage (PostgreSQL or SQLite based on URL)
     let url = db_url.unwrap_or_else(|| sqlite_url(data_dir));
+    let queue_mode = ManualQueueMode::parse(
+        std::env::var("Z8_MANUAL_QUEUE").ok().as_deref(),
+        url.starts_with("postgres"),
+    )?;
+    if matches!(queue_mode, ManualQueueMode::Api | ManualQueueMode::Worker)
+        && std::env::var("Z8_VAULT_SECRET").map_or(true, |secret| secret.is_empty())
+    {
+        anyhow::bail!("Separate queue roles require the same explicit Z8_VAULT_SECRET");
+    }
 
     // Secrets: from the environment, or generated on first start and kept in
     // the data directory so sessions and the vault survive restarts.
@@ -412,30 +444,25 @@ async fn cmd_serve(
     };
     tracing::info!("Credential vault initialized");
 
-    // Runs left "running" by a previous process (crash, restart, a dropped
-    // terminal event) can never finish now: close them so the history
-    // doesn't show them in progress forever (R-02).
-    match executions
-        .interrupt_running(
+    // A worker does not own HTTP/manual executions in another process.
+    // PostgreSQL queue-linked history is reconciled by the database lease
+    // sweeper, not by starting or restarting an API process.
+    if queue_mode != ManualQueueMode::Worker {
+        match executions.interrupt_running(
             chrono::Utc::now(),
             "Interrupted: the server stopped while this run was in progress",
-        )
-        .await
-    {
-        Ok(0) => {}
-        Ok(n) => tracing::warn!(
-            executions = n,
-            "Closed runs interrupted by a previous shutdown"
-        ),
-        Err(e) => tracing::warn!(error = %e, "Could not reconcile interrupted runs"),
+        ).await {
+            Ok(0) => {}
+            Ok(n) => tracing::warn!(executions = n, "Closed runs interrupted by a previous shutdown"),
+            Err(e) => tracing::warn!(error = %e, "Could not reconcile interrupted runs"),
+        }
     }
 
-    // Create application state
-    let state =
-        z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
-    let queue_enabled = std::env::var("Z8_MANUAL_QUEUE").as_deref() == Ok("1");
-    let state = if queue_enabled { state.with_job_queue(jobs) } else { state };
-    let state = if let Some(model) = z8run_api::draft_model::configured_from_env()
+    let state = z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
+    let state = if queue_mode != ManualQueueMode::Disabled { state.with_job_queue(jobs) } else { state };
+    let state = if queue_mode == ManualQueueMode::Worker {
+        state
+    } else if let Some(model) = z8run_api::draft_model::configured_from_env()
         .map_err(anyhow::Error::msg)? {
         state.with_draft_model(model)
     } else {
@@ -463,7 +490,14 @@ async fn cmd_serve(
         Err(e) => tracing::warn!(error = %e, "Plugin registration with engine failed"),
     }
 
-    state.start_job_worker();
+    if matches!(queue_mode, ManualQueueMode::Local | ManualQueueMode::Worker) {
+        state.start_job_worker();
+    }
+    if queue_mode == ManualQueueMode::Worker {
+        tracing::info!("PostgreSQL manual workflow worker ready (no HTTP listener)");
+        std::future::pending::<()>().await;
+        return Ok(());
+    }
 
     // Build router
     let app = z8run_api::build_router(state);

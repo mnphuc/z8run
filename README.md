@@ -371,12 +371,28 @@ the job starts. The API does not store credentials or trigger payloads in jobs.
 Queued jobs survive a restart. The database atomically leases each job once,
 and the worker renews its lease while processing. An expired or ambiguous run
 becomes interrupted and is **not** automatically rerun. Review possible side
-effects before submitting a new job. Job states and execution history are
-separate; this is not a multi-server worker deployment mode.
+effects before submitting a new job.
+
+For a shared PostgreSQL database, run a single HTTP process with
+`Z8_MANUAL_QUEUE=api` and separate `z8run serve` processes with
+`Z8_MANUAL_QUEUE=worker`. Each worker runs at most one queued job at a time
+and does not bind an HTTP port. Use the same PostgreSQL URL, vault/JWT secrets
+and execution configuration (including plugins and egress policy). Stop
+legacy worker processes before switching all processes to the new version.
+SQLite continues to support only the local `Z8_MANUAL_QUEUE=1` mode.
+
+PostgreSQL serializes leases for queued jobs of the same workflow. The job's
+completion and history are fenced by the lease, and restarting the API
+does not interrupt a live queued worker. Worker death, lease expiration and
+ambiguous completion do not replay the job. This does not guarantee
+exactly-once effects, or coordinate direct Start requests, webhooks, or
+scheduled workflows across API replicas.
 
 To exercise the API and worker in a disposable local server:
 ```sh
 node scripts/smoke-manual-queue.mjs ./target/debug/z8run
+# Linux/macOS; Z8_TEST_POSTGRES_URL must name a disposable loopback *_test DB.
+node scripts/smoke-distributed-manual-queue.mjs ./target/debug/z8run
 ```
 
 ### Authenticated HTTP requests and page collection

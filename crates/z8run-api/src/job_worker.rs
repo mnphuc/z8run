@@ -1,4 +1,4 @@
-//! One opt-in local job consumer. A queue lease never licenses an automatic
+//! One opt-in job consumer per worker process. A queue lease never licenses an automatic
 //! retry: on ambiguous outcomes, interrupt the job and require a new request.
 
 use std::{sync::Weak, time::Duration};
@@ -28,8 +28,14 @@ pub(crate) fn spawn(state: Weak<AppState>) {
             match queue.claim().await {
                 Ok(Some(claim)) => {
                     let status = run(&state, queue, &claim).await;
-                    if let Err(error) = queue.finish(&claim, status).await {
-                        warn!(%error, job = %claim.id, "Could not record workflow job outcome");
+                    match queue.finish(&claim, status).await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            warn!(job = %claim.id, "Workflow job lease lost before completion")
+                        }
+                        Err(error) => {
+                            warn!(%error, job = %claim.id, "Could not record workflow job outcome")
+                        }
                     }
                 }
                 Ok(None) => {}

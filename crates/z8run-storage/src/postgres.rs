@@ -391,18 +391,37 @@ impl ExecutionRepository for PgStorage {
         let flow_id_str = flow_id.to_string();
         let trace_id_str = trace_id.to_string();
 
+        // Serialize with queue completion/expiry. If the history recorder is
+        // delayed until after a worker released its lease, insert the existing
+        // terminal state instead of resurrecting a "running" execution.
+        let mut tx = self.pool.begin().await?;
+        let job_state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE",
+        )
+        .bind(&trace_id_str)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (status, error) = match job_state.as_deref() {
+            Some("completed") => ("completed", None),
+            Some("failed") => ("error", Some("Queued workflow failed")),
+            Some("interrupted") => ("stopped", Some("Queued workflow interrupted")),
+            _ => ("running", None),
+        };
         sqlx::query(
             r#"
-            INSERT INTO executions (id, flow_id, trace_id, status, started_at, node_logs, no_trigger_payload)
-            VALUES ($1, $2, $3, 'running', NOW(), '{}', $4)
+            INSERT INTO executions (id, flow_id, trace_id, status, started_at, completed_at, error, node_logs, no_trigger_payload)
+            VALUES ($1, $2, $3, $4, NOW(), CASE WHEN $4 = 'running' THEN NULL ELSE NOW() END, $5, '{}', $6)
             "#,
         )
         .bind(&id_str)
         .bind(&flow_id_str)
         .bind(&trace_id_str)
+        .bind(status)
+        .bind(error)
         .bind(no_trigger_payload)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(id)
     }
@@ -422,6 +441,7 @@ impl ExecutionRepository for PgStorage {
             UPDATE executions
             SET status = $1, completed_at = NOW(), duration_ms = $2, error = $3
             WHERE id = $4 AND status = 'running'
+            AND NOT EXISTS (SELECT 1 FROM workflow_jobs j WHERE j.id = executions.trace_id)
             "#,
         )
         .bind(status)
@@ -444,6 +464,7 @@ impl ExecutionRepository for PgStorage {
             UPDATE executions
             SET status = 'stopped', completed_at = NOW(), error = $1
             WHERE status = 'running' AND started_at < $2
+            AND NOT EXISTS (SELECT 1 FROM workflow_jobs j WHERE j.id = executions.trace_id)
             "#,
         )
         .bind(reason)

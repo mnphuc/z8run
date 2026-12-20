@@ -124,6 +124,10 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     options: [
       { value: "getPage", label: "Get Page details" },
       { value: "listPublishedPosts", label: "List published posts" },
+      { value: "listComments", label: "List post comments" },
+      { value: "replyToComment", label: "Reply to a public comment" },
+      { value: "replyOnMessenger", label: "Reply on Messenger" },
+      { value: "publishTextPost", label: "Publish a text post" },
     ],
   },
   "facebook-pages:limit": {
@@ -140,9 +144,32 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     hint: "Enter the ID as text, not a handle or URL.",
     mono: true,
   },
+  "facebook-pages:postId": {
+    type: "text",
+    placeholder: "PAGE_ID_POST_ID",
+    hint: "Use a post on this Page. Empty reads post_id from the input.",
+    mono: true,
+  },
+  "facebook-pages:commentId": {
+    type: "text",
+    placeholder: "POST_ID_COMMENT_ID",
+    hint: "Empty reads comment_id from the input.",
+    mono: true,
+  },
+  "facebook-pages:recipientId": {
+    type: "text",
+    placeholder: "Recipient Page-scoped ID (PSID)",
+    hint: "Empty reads sender_id from the input. Reply within 24 hours.",
+    mono: true,
+  },
+  "facebook-pages:message": {
+    type: "textarea",
+    placeholder: "Text to send or publish",
+    hint: "Empty reads reply_text from the input. Running this action sends or publishes the text.",
+  },
   "facebook-pages:token": {
     type: "text",
-    placeholder: "vault:facebook-page-read",
+    placeholder: "vault:facebook-page",
     hint: "Required Vault reference to a Facebook Page access token.",
     mono: true,
   },

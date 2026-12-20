@@ -2522,7 +2522,15 @@ export function ConfigPanel() {
     config = { connectionId: "", ...config };
   } else if (nodeType === "facebook-pages") {
     // Existing Facebook nodes did not store action or limit.
-    config = { action: "getPage", limit: 10, ...config };
+    config = {
+      action: "getPage",
+      limit: 10,
+      postId: "",
+      commentId: "",
+      recipientId: "",
+      message: "",
+      ...config,
+    };
   }
   if (nodeType === "json" && config.action === "filter_array_eq") {
     config = { path: "", equals: "", ...config };
@@ -2632,12 +2640,21 @@ export function ConfigPanel() {
                   return null;
                 }
 
-                if (
-                  nodeType === "facebook-pages" &&
-                  key === "limit" &&
-                  config.action !== "listPublishedPosts"
-                ) {
-                  return null;
+                if (nodeType === "facebook-pages") {
+                  const actionsByField: Record<string, string[]> = {
+                    limit: ["listPublishedPosts", "listComments"],
+                    postId: ["listComments", "replyToComment"],
+                    commentId: ["replyToComment"],
+                    recipientId: ["replyOnMessenger"],
+                    message: [
+                      "replyToComment",
+                      "replyOnMessenger",
+                      "publishTextPost",
+                    ],
+                  };
+                  const actions = actionsByField[key];
+                  if (actions && !actions.includes(String(config.action)))
+                    return null;
                 }
 
                 // Switch rules get a dedicated editor

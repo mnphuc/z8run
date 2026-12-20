@@ -216,7 +216,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     label: "Facebook Pages",
     category: "process",
     icon: "FileText",
-    description: "Read Page details or one page of published Facebook posts",
+    description: "Read Facebook posts and comments, reply or publish text",
     inputs: [{ id: "input", name: "Input", type: "any" }],
     outputs: [
       { id: "output", name: "Result", type: "object" },

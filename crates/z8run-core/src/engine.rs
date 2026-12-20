@@ -132,6 +132,12 @@ pub trait NodeExecutor: Send + Sync {
     /// Default implementation does nothing.
     fn set_event_emitter(&mut self, _tx: broadcast::Sender<EngineEvent>) {}
 
+    /// Treat named output ports as exact, and fail an unhandled error output.
+    /// Adaptors that perform external actions can opt out of legacy single-channel fallback.
+    fn requires_exact_output_ports(&self) -> bool {
+        false
+    }
+
     /// Returns the name of the node type.
     fn node_type(&self) -> &str;
 }
@@ -351,17 +357,27 @@ fn truncate_redacted(value: &serde_json::Value) -> serde_json::Value {
 /// Routes a node's output messages to its downstream channels, emitting a
 /// `MessageSent` event per delivery. A message goes to a target when its
 /// `source_port` matches the edge's port, or when the node has a single
-/// outgoing channel (the common pass-through case).
+/// outgoing channel and the executor permits legacy pass-through.
 async fn dispatch_outputs(
     messages: &[FlowMessage],
     out_channels: &[(String, Uuid, mpsc::Sender<FlowMessage>)],
     event_tx: &broadcast::Sender<EngineEvent>,
     flow_id: Uuid,
     node_id: Uuid,
-) {
+    exact_ports: bool,
+) -> Z8Result<()> {
     for msg in messages {
+        if exact_ports
+            && msg.source_port == "error"
+            && !out_channels.iter().any(|(port, ..)| port == "error")
+        {
+            return Err(Z8Error::NodeExecution {
+                node_id,
+                message: "Unhandled error output; connect an explicit Error branch".into(),
+            });
+        }
         for (port, to_node, tx) in out_channels {
-            if msg.source_port == *port || out_channels.len() == 1 {
+            if msg.source_port == *port || (!exact_ports && out_channels.len() == 1) {
                 let _ = event_tx.send(EngineEvent::MessageSent {
                     flow_id,
                     from_node: node_id,
@@ -375,6 +391,7 @@ async fn dispatch_outputs(
             }
         }
     }
+    Ok(())
 }
 
 impl FlowEngine {
@@ -721,8 +738,15 @@ impl FlowEngine {
                                 output_preview =
                                     outputs.first().map(|m| truncate_payload(&m.payload));
                             }
-                            dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                                .await;
+                            dispatch_outputs(
+                                &outputs,
+                                &out_channels,
+                                &event_tx,
+                                flow_id,
+                                node_id,
+                                executor.requires_exact_output_ports(),
+                            )
+                            .await?;
                             next = receiver.recv().await;
                         }
                     } else {
@@ -753,8 +777,15 @@ impl FlowEngine {
                         };
                         let outputs = executor.process(root_msg).await?;
                         output_preview = outputs.first().map(|m| truncate_payload(&m.payload));
-                        dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                            .await;
+                        dispatch_outputs(
+                            &outputs,
+                            &out_channels,
+                            &event_tx,
+                            flow_id,
+                            node_id,
+                            executor.requires_exact_output_ports(),
+                        )
+                        .await?;
                     }
 
                     let duration_us = start.elapsed().as_micros() as u64;

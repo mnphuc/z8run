@@ -16,7 +16,18 @@ it("creates a text-ID Facebook Pages node with Vault guidance and no URL overrid
   });
   expect(
     lookupField(node.type, "action")?.options?.map(({ value }) => value),
-  ).toEqual(["getPage", "listPublishedPosts"]);
+  ).toEqual([
+    "getPage",
+    "listPublishedPosts",
+    "listComments",
+    "replyToComment",
+    "replyOnMessenger",
+    "publishTextPost",
+  ]);
+  expect(lookupField(node.type, "postId")?.type).toBe("text");
+  expect(lookupField(node.type, "commentId")?.type).toBe("text");
+  expect(lookupField(node.type, "recipientId")?.type).toBe("text");
+  expect(lookupField(node.type, "message")?.type).toBe("textarea");
   expect(lookupField(node.type, "limit")).toMatchObject({
     type: "number",
     min: 1,

@@ -435,6 +435,35 @@ node scripts/smoke-distributed-manual-queue.mjs ./target/debug/z8run
 See the [network-isolated Docker verification](crates/z8run-api/DISTRIBUTED_MANUAL_VERIFICATION.md)
 for separate API and worker addresses with one disposable PostgreSQL.
 
+### Facebook Pages and Messenger
+
+Use a Page access token stored in Vault. The **Facebook Pages** node only
+contacts the official Graph origin and never follows redirects or retries a
+write. Existing workflows still default to **Get Page details**.
+
+| Action | Inputs and Meta permissions |
+| --- | --- |
+| List post comments | Page post ID as PAGE_ID_POST_ID, 1–25 comments. Requires suitable Page access and pages_read_engagement/pages_read_user_content as applicable. Does not fetch the next page or expose its URL. |
+| Reply to a public comment | Page post ID, matching comment ID as POST_ID_COMMENT_ID, and text. Requires pages_manage_engagement and the Page MODERATE task. |
+| Reply on Messenger | Sender's Page-scoped ID and text. Requires pages_messaging and suitable access to a Messenger-enabled Page. Sends one RESPONSE inside Meta's 24-hour standard window; no outside-window tags, bulk sends or broadcasts. Meta enforces window and token scope. |
+| Publish a text post | Text only, on the configured Page. Requires pages_manage_posts and the Page CREATE_CONTENT task. |
+
+For workflow-generated replies, leave the corresponding field blank to consume
+top-level string inputs: post_id, comment_id, and sender_id. Set a fixed
+message or map your composed response to reply_text; an inbound message
+is not automatically echoed. Action, Page ID and token always come from the
+saved configuration. If input includes page_id, it must match the configured
+Page for comments and Messenger. Use the explicit Error output; without it a
+provider failure fails the execution instead of following the Result branch.
+
+A write may have reached Facebook before a timeout or cancellation. Verify
+the target Page or conversation before manually replaying an uncertain write.
+Live Page tests require an approved Meta app, permissions, and a suitable test
+Page. The bundled integration tests exercise the workflow against a loopback
+mock, not a live Page. See the official [comments](https://developers.facebook.com/docs/graph-api/reference/object/comments/),
+[Messenger](https://developers.facebook.com/documentation/business-messaging/messenger-platform/send-messages)
+and [Page Feed](https://developers.facebook.com/docs/graph-api/reference/page/feed/) references.
+
 ### Authenticated HTTP requests and page collection
 
 The HTTP Request node accepts optional `auth` and `pagination` objects in

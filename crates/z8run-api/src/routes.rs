@@ -325,18 +325,38 @@ fn validate_google_calendar_token(data: &serde_json::Value) -> Result<(), ApiErr
 /// Facebook credentials are entered in Vault, not stored in editable canvases.
 fn validate_facebook_pages_token(data: &serde_json::Value) -> Result<(), ApiError> {
     let kind = data["type"].as_str().or_else(|| data["nodeType"].as_str());
-    if kind == Some("facebook-pages")
-        && data["config"].get("token").is_some_and(|token| {
-            !token.as_str().is_some_and(|value| {
-                value.is_empty()
-                    || value
-                        .strip_prefix("vault:")
-                        .is_some_and(|key| !key.trim().is_empty())
-            })
+    if kind != Some("facebook-pages") {
+        return Ok(());
+    }
+    let config = &data["config"];
+    if config.get("token").is_some_and(|token| {
+        !token.as_str().is_some_and(|value| {
+            value.is_empty()
+                || value.strip_prefix("vault:").is_some_and(|key| {
+                    !key.is_empty()
+                        && key == key.trim()
+                        && key.len() <= 256
+                        && !key.chars().any(char::is_control)
+                })
+        })
+    }) {
+        return Err(ApiError::bad_request(
+            "Facebook Pages: use a Vault reference for the Page access token",
+        ));
+    }
+    // Only the bearer may resolve from the Vault. Otherwise a mistakenly
+    // entered reference in the text field could disclose a credential publicly.
+    if ["pageId", "postId", "commentId", "recipientId", "message"]
+        .iter()
+        .any(|key| {
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| value.starts_with("vault:"))
         })
     {
         return Err(ApiError::bad_request(
-            "Facebook Pages: use a Vault reference for the Page access token",
+            "Facebook Pages: only the Page access token may reference the Vault",
         ));
     }
     Ok(())
@@ -2040,6 +2060,21 @@ mod tests {
                 assert!(result.is_err());
             }
         }
+    }
+
+    #[test]
+    fn facebook_only_allows_vault_references_for_token() {
+        let mut node = json!({"type":"facebook-pages","config":{
+            "token":"vault:page-reply","action":"replyOnMessenger","message":"Hello!"
+        }});
+        assert!(validate_facebook_pages_token(&node).is_ok());
+        for field in ["pageId", "postId", "commentId", "recipientId", "message"] {
+            let mut invalid = node.clone();
+            invalid["config"][field] = json!("vault:should-not-be-sent");
+            assert!(validate_facebook_pages_token(&invalid).is_err(), "{field}");
+        }
+        node["config"]["token"] = json!("fixture-inline-token");
+        assert!(validate_facebook_pages_token(&node).is_err());
     }
 
     #[test]

@@ -249,7 +249,18 @@ function SmartConfigField({
     "statusCode",
   ]);
 
-  if (!COMPLEX_FIELDS.has(fieldKey)) {
+  const isWebhookField =
+    nodeType === "webhook-trigger" &&
+    [
+      "method",
+      "path",
+      "authType",
+      "authToken",
+      "facebookPageId",
+      "facebookVerifyToken",
+      "responseMode",
+    ].includes(fieldKey);
+  if (!isWebhookField && !COMPLEX_FIELDS.has(fieldKey)) {
     const desc = lookupField(nodeType, fieldKey);
     if (desc) {
       // For vault fields, resolve {provider} in suggestedKeyName

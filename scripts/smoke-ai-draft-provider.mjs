@@ -88,6 +88,13 @@ export function vietnamesePreviewFailure(status) {
   return `Vietnamese preview could not be verified (HTTP ${status}). No task outcome was evaluated.`;
 }
 
+export function modelTimeoutSecs(value) {
+  if (value === undefined) return 20;
+  check(/^[1-9][0-9]?$/.test(value) && Number(value) >= 5 && Number(value) <= 90,
+    "Z8_DRAFT_MODEL_TIMEOUT_SECS must be an integer from 5 to 90.");
+  return Number(value);
+}
+
 function modelEnvironment() {
   let endpoint;
   try {
@@ -153,6 +160,12 @@ async function run(args) {
     : null;
   check(typeof WebSocket === "function", "Use Node.js 22 or newer.");
   const model = modelEnvironment();
+  const timeoutSecs = modelTimeoutSecs(process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS);
+  if (process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS !== undefined) {
+    model.Z8_DRAFT_MODEL_TIMEOUT_SECS = String(timeoutSecs);
+  }
+  // Let z8run apply its own deadline and report the response first.
+  const generationTimeoutMs = (timeoutSecs + 7) * 1000;
   const port = await freePort();
   const directory = await mkdtemp(join(tmpdir(), "z8run-ai-fixture-"));
   const origin = `http://127.0.0.1:${port}`;
@@ -209,7 +222,7 @@ async function run(args) {
         const res = await request(`${path}/drafts/generate`, {
           base_updated_at: original.updated_at, intent: "create",
           instruction: vietnameseInstruction(vnFixture, index), allow_model_request: true,
-        }, 27000);
+        }, generationTimeoutMs);
         check(res.ok, vietnamesePreviewFailure(res.status));
         const preview = await res.json();
         check(preview.mode === "preview" && preview.requires_review === true
@@ -227,7 +240,7 @@ async function run(args) {
     const instruction = `Return these exact nodes and edges, preserving IDs, labels, operation names, actions and path: ${JSON.stringify(syntheticGraph())}`;
     const res = await request(`${path}/drafts/generate`, {
       base_updated_at: original.updated_at, intent: "create", instruction, allow_model_request: true,
-    }, 27000);
+    }, generationTimeoutMs);
     check(res.ok, `The configured provider did not produce an accepted preview (HTTP ${res.status}).`);
     const preview = await res.json();
     check(preview.mode === "preview" && preview.requires_review === true

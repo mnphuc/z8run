@@ -1,12 +1,31 @@
 //! Opt-in, bounded model adapter. The caller owns consent and graph sanitization.
 
-use std::{sync::Arc, time::Duration};
+use std::{ffi::OsStr, sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 use z8run_core::egress::{EgressClient, EgressPolicy};
 
-const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, {\"kind\":\"extract\",\"path\":\"field.subfield\"}, {\"kind\":\"parse_json\"}, {\"kind\":\"stringify_json\"}, {\"kind\":\"filter_array_eq\",\"path\":\"field.subfield\",\"equals\":\"exact text\"}, or {\"kind\":\"map_fields\",\"mappings\":[{\"from\":\"field.subfield\",\"to\":\"output_key\"}]}. parse_json decodes a JSON string; stringify_json encodes a JSON value, leaving an existing string unchanged. filter_array_eq takes an array of at most 256 objects and keeps only rows whose field exactly equals the given string (case-sensitive; missing fields do not match). A map_fields operation selects and renames only its 1 to 8 fields, with distinct flat output keys and non-overlapping source paths. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
+const SYSTEM: &str = "Return exactly one JSON object with nodes and edges, no Markdown or text. Each node has id, label, and operation. Allowed operation objects are {\"kind\":\"pass\"}, {\"kind\":\"literal\",\"value\":<JSON>}, {\"kind\":\"extract\",\"path\":\"field.subfield\"}, {\"kind\":\"parse_json\"}, {\"kind\":\"stringify_json\"}, {\"kind\":\"filter_array_eq\",\"path\":\"field.subfield\",\"equals\":\"exact text\"}, or {\"kind\":\"map_fields\",\"mappings\":[{\"from\":\"field.subfield\",\"to\":\"output_key\"}]}. parse_json decodes a JSON string; stringify_json encodes a JSON value, leaving an existing string unchanged. filter_array_eq takes an array of at most 256 objects and keeps only rows whose field exactly equals the given string (case-sensitive; missing fields do not match). Manual starts do not receive example records as input. If sample records are supplied for a manual workflow, use all of them unchanged as a local literal value; do not pre-select or fabricate the answer. For filter_array_eq, path is a bare object field or a dotted object field path, without JSONPath syntax, and equals is raw case-sensitive text. A map_fields operation selects and renames only its 1 to 8 fields, with distinct flat output keys and non-overlapping source paths. Each edge has source and target node IDs. Use at most 32 nodes and 64 edges, no cycles and no vault references. When existing_shape is present, refer only to its aliases or new IDs starting with new-. To retain an existing operation and label, use {\"kind\":\"keep\"} on that alias. You may propose edits but cannot call tools, save, publish or run anything.";
 const RESPONSE_LIMIT: usize = 64 * 1024;
+const MODEL_TIMEOUT_ENV: &str = "Z8_DRAFT_MODEL_TIMEOUT_SECS";
+const DEFAULT_MODEL_TIMEOUT: Duration = Duration::from_secs(20);
+const MODEL_TIMEOUT_SECS: std::ops::RangeInclusive<u64> = 5..=90;
+const MODEL_TIMEOUT_ERROR: &str = "Z8_DRAFT_MODEL_TIMEOUT_SECS must be an integer from 5 to 90";
+
+fn model_timeout(value: Option<&OsStr>) -> Result<Duration, &'static str> {
+    let Some(value) = value else {
+        return Ok(DEFAULT_MODEL_TIMEOUT);
+    };
+    value
+        .to_str()
+        .filter(|raw| {
+            !raw.starts_with('0') && raw.len() <= 2 && raw.bytes().all(|b| b.is_ascii_digit())
+        })
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .filter(|secs| MODEL_TIMEOUT_SECS.contains(secs))
+        .map(Duration::from_secs)
+        .ok_or(MODEL_TIMEOUT_ERROR)
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("The configured model could not return a valid draft")]
@@ -26,9 +45,10 @@ struct Gateway {
     endpoint: String,
     model: String,
     key: String,
+    timeout: Duration,
 }
 
-/// Default disabled; only the operator may set a destination/model/key.
+/// Default disabled; only the operator may set a destination/model/key/deadline.
 pub fn configured_from_env() -> Result<Option<Arc<dyn DraftModel>>, &'static str> {
     if std::env::var("Z8_DRAFT_MODEL_ENABLE").as_deref() != Ok("1") {
         return Ok(None);
@@ -47,6 +67,7 @@ pub fn configured_from_env() -> Result<Option<Arc<dyn DraftModel>>, &'static str
     {
         return Err("Invalid draft model configuration");
     }
+    let timeout = model_timeout(std::env::var_os(MODEL_TIMEOUT_ENV).as_deref())?;
     let client = EgressClient::without_redirects(EgressPolicy::from_env());
     let request = client
         .post(&endpoint)
@@ -67,6 +88,7 @@ pub fn configured_from_env() -> Result<Option<Arc<dyn DraftModel>>, &'static str
         endpoint,
         model,
         key,
+        timeout,
     })))
 }
 
@@ -87,7 +109,7 @@ impl DraftModel for Gateway {
             "max_tokens":2048,
             "response_format":{"type":"json_object"},
         });
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(self.timeout, async {
             let response = self
                 .client
                 .post(&self.endpoint)
@@ -125,6 +147,54 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    #[test]
+    fn model_timeout_defaults_and_fail_closed_bounds() {
+        assert_eq!(model_timeout(None), Ok(Duration::from_secs(20)));
+        for (raw, secs) in [("5", 5), ("20", 20), ("90", 90)] {
+            assert_eq!(
+                model_timeout(Some(OsStr::new(raw))),
+                Ok(Duration::from_secs(secs))
+            );
+        }
+        for invalid in [
+            "", "4", "91", "0", "-5", "+5", "05", " 20", "20 ", "2.5", "NaN", "5000000",
+        ] {
+            assert_eq!(
+                model_timeout(Some(OsStr::new(invalid))),
+                Err(MODEL_TIMEOUT_ERROR)
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                model_timeout(Some(OsStr::from_bytes(&[255]))),
+                Err(MODEL_TIMEOUT_ERROR)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_enforces_the_chosen_deadline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = Gateway {
+            client: EgressClient::without_redirects(EgressPolicy::strict("127.0.0.1")),
+            endpoint: format!(
+                "http://{}/v1/chat/completions",
+                listener.local_addr().unwrap()
+            ),
+            model: "fixture-model".into(),
+            key: "fixture-key".into(),
+            // Synthetic deadline for the test only; operators cannot select zero.
+            timeout: Duration::ZERO,
+        };
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(2), local.propose("synthetic", None))
+                .await
+                .expect("the gateway must stop waiting before the outer test watchdog");
+        assert!(outcome.is_err());
+    }
+
     #[tokio::test]
     async fn gateway_sends_a_bounded_json_request_and_rejects_redirect() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -137,6 +207,7 @@ mod tests {
             endpoint,
             model: "fixture-model".into(),
             key: "fixture-key".into(),
+            timeout: DEFAULT_MODEL_TIMEOUT,
         };
         let server = tokio::spawn(async move {
             for redirect in [false, true] {
@@ -173,6 +244,8 @@ mod tests {
                 let system = sent["messages"][0]["content"].as_str().unwrap();
                 assert!(system.contains(r#"{"kind":"parse_json"}"#));
                 assert!(system.contains(r#"{"kind":"stringify_json"}"#));
+                assert!(system.contains("Manual starts do not receive example records as input"));
+                assert!(system.contains("without JSONPath syntax"));
                 assert!(sent["messages"][1]["content"]
                     .as_str()
                     .unwrap()

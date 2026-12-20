@@ -517,6 +517,12 @@ An operator can opt in to model-assisted proposals with
 Completions URL), `Z8_DRAFT_MODEL_NAME`, and `Z8_DRAFT_MODEL_API_KEY`.
 The configured provider must support JSON object responses and
 `max_tokens`. It is disabled by default and never follows redirects.
+The model request deadline is 20 seconds by default. An operator may set
+`Z8_DRAFT_MODEL_TIMEOUT_SECS` to a whole number from 5 to 90 (e.g. `60`);
+if model assistance is enabled, an invalid value fails startup rather than
+silently expanding the deadline. Longer requests hold a draft slot longer and may require
+a matching reverse-proxy timeout. The token and response-size limits
+remain unchanged.
 
 Send `POST /api/v1/flows/{id}/drafts/generate` with
 `base_updated_at`, `intent` (`create` or `repair`), `instruction`,

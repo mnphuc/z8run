@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { parseDraftPreview, reviewedRequest } from "./drafts";
+import { describe, expect, it, vi } from "vitest";
+import { api } from "./client";
+import { draftApi, parseDraftPreview, reviewedRequest } from "./drafts";
+
+vi.mock("./client", () => ({ api: { post: vi.fn() } }));
 
 const fixture = {
   mode: "preview",
@@ -24,6 +27,30 @@ describe("workflow draft API boundary", () => {
       confirmed: true,
       review_id: fixture.review_id,
       proposal: fixture.proposal,
+    });
+  });
+  it("allows the longest model deadline only on Generate, with no retries", async () => {
+    const post = vi.mocked(api.post);
+    post.mockReturnValue({
+      json: async () => fixture,
+    } as unknown as ReturnType<typeof api.post>);
+    const instruction = {
+      base_updated_at: fixture.base_updated_at,
+      intent: "create" as const,
+      instruction: "Synthetic",
+      allow_model_request: true as const,
+    };
+    await draftApi.generate("example", instruction);
+    expect(post).toHaveBeenLastCalledWith("flows/example/drafts/generate", {
+      json: instruction,
+      retry: 0,
+      timeout: 97_000,
+    });
+    const preview = parseDraftPreview(fixture);
+    draftApi.apply("example", preview, true);
+    expect(post).toHaveBeenLastCalledWith("flows/example/drafts/apply", {
+      json: reviewedRequest(preview, true),
+      retry: 0,
     });
   });
   it("rejects an incomplete or malformed review response", () => {

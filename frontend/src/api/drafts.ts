@@ -42,7 +42,9 @@ export const draftApi = {
       .post(`flows/${id}/drafts/generate`, {
         json: input,
         retry: 0,
-        timeout: 26000,
+        // The server caps an operator-configured model request at 90 s.
+        // Give it time to return its own deadline response; do not retry.
+        timeout: 97_000,
       })
       .json<unknown>()
       .then(parseDraftPreview),

@@ -6,7 +6,19 @@ The existing integration is an HTTPS Chat Completions endpoint supporting
 endpoint tested, not a general interoperability guarantee.
 
 After supplying `Z8_DRAFT_MODEL_URL`, `Z8_DRAFT_MODEL_NAME`, and
-`Z8_DRAFT_MODEL_API_KEY` in your shell, run (Node.js 22+):
+`Z8_DRAFT_MODEL_API_KEY` in your shell, run (Node.js 22+). The probe inherits the optional operator
+setting `Z8_DRAFT_MODEL_TIMEOUT_SECS` (whole seconds from 5 to 90, default 20)
+and waits seven additional seconds for z8run to return its result. A timeout
+returns HTTP 502, which is not evidence of bad task understanding. For a
+slow local CPU model, increase the deadline only if your deployment's
+load, request-slot and proxy limits can accommodate it. The token limit
+and draft validation do not change. The editor's Generate request allows up to
+97 seconds so the server can return its own deadline response; all other
+editor requests keep their existing limits. A client timeout stops waiting
+for a response, but does not guarantee inference has stopped at the model.
+No timeout outcome saves or starts a workflow.
+
+Run:
 
 ```sh
 node scripts/smoke-ai-draft-provider.mjs ./target/debug/z8run --live-provider

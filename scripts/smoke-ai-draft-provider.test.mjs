@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { isExactFixture, syntheticGraph, vietnameseInstruction, vietnamesePreviewFailure } from "./smoke-ai-draft-provider.mjs";
+import { isExactFixture, modelTimeoutSecs, syntheticGraph, vietnameseInstruction, vietnamesePreviewFailure } from "./smoke-ai-draft-provider.mjs";
 
 const revision = "2026-12-20T03:00:00+00:00";
 const preview = () => {
@@ -122,6 +122,7 @@ const ledger = ${JSON.stringify(ledger)};
 const revision = ${JSON.stringify(revision)};
 const prompts = ${JSON.stringify(prompts)};
 const port = Number(process.argv.at(-1));
+assert.equal(process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS, "90");
 let generated = 0;
 http.createServer(async (req, res) => {
   fs.appendFileSync(ledger, req.method + " " + req.url + String.fromCharCode(10));
@@ -146,7 +147,8 @@ http.createServer(async (req, res) => {
     const script = fileURLToPath(new URL("smoke-ai-draft-provider.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [script, binary, "--live-provider", "--vietnamese-preview"], {
       env: { PATH: process.env.PATH, Z8_DRAFT_MODEL_URL: "https://fixture.invalid/chat/completions",
-        Z8_DRAFT_MODEL_NAME: "synthetic", Z8_DRAFT_MODEL_API_KEY: "synthetic-test-only" },
+        Z8_DRAFT_MODEL_NAME: "synthetic", Z8_DRAFT_MODEL_API_KEY: "synthetic-test-only",
+        Z8_DRAFT_MODEL_TIMEOUT_SECS: "90" },
       encoding: "utf8", timeout: 15_000,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -158,5 +160,14 @@ http.createServer(async (req, res) => {
     assert.ok(!calls.some((call) => /\/(drafts\/apply|start)$/.test(call)));
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+
+test("probe validates the bounded operator timeout and forwards it only when provided", () => {
+  assert.equal(modelTimeoutSecs(undefined), 20);
+  for (const secs of [5, 20, 90]) assert.equal(modelTimeoutSecs(String(secs)), secs);
+  for (const bad of ["", "4", "91", "00", " 20", "20 ", "5e1", "999"]) {
+    assert.throws(() => modelTimeoutSecs(bad), /integer from 5 to 90/);
   }
 });

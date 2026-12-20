@@ -16,6 +16,17 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   const testFilter = process.argv.includes("--filter-array");
+  const testSlow = process.argv.includes("--slow-preview");
+  if (testSlow) await page.clock.install();
+  let holdPreview;
+  const holdNextPreview = () => {
+    let entered;
+    let release;
+    const waiting = new Promise((done) => { entered = done; });
+    const released = new Promise((done) => { release = done; });
+    holdPreview = { entered, released };
+    return { waiting, release };
+  };
   const fixture = testFilter ? {
     nodes: [
       { id: "source", label: "Sample orders", operation: {
@@ -75,7 +86,7 @@ try {
   await page.route("**/auth/session", (route) => route.fulfill({
     json: { user: { id: "fixture", email: "fixture@example.test", username: "fixture", roles: [] } },
   }));
-  await page.route("**/api/v1/**", (route) => {
+  await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/plugins")) return route.fulfill({ json: { plugins: [] } });
     if (path.endsWith("/flows/fixture")) return route.fulfill({ json: saved });
@@ -96,6 +107,12 @@ try {
           : { added_nodes: fixture.nodes.map(({ id }) => id), updated_nodes: [], removed_nodes: [], added_edges: fixture.edges.length, removed_edges: 0 },
         ...renderCanvas(graph),
       };
+      if (holdPreview) {
+        const pending = holdPreview;
+        holdPreview = undefined;
+        pending.entered();
+        if (await pending.released === "abort") return route.abort().catch(() => {});
+      }
       return route.fulfill({ json: lastPreview });
     }
     if (path.endsWith("/drafts/apply")) {
@@ -126,7 +143,15 @@ try {
     const generate = dialog.getByRole("button", { name: "Generate preview" });
     assert.ok(await generate.isDisabled(), "model consent is required");
     await dialog.getByRole("checkbox", { name: /Send these instructions/ }).check();
+    const stalled = testSlow && intent === "create" ? holdNextPreview() : undefined;
     await generate.click();
+    if (stalled) {
+      await stalled.waiting;
+      await page.clock.fastForward(30_000);
+      assert.ok(await dialog.getByRole("button", { name: "Generating…" }).isDisabled());
+      assert.equal(await dialog.getByRole("alert").count(), 0);
+      stalled.release("reply");
+    }
     await dialog.getByText(expectedText, { exact: false }).first().waitFor();
     const save = dialog.getByRole("button", { name: "Save reviewed draft" });
     assert.ok(await save.isDisabled(), "explicit draft review is required");
@@ -152,6 +177,27 @@ try {
   await manual.waitFor();
   assert.equal(starts, 1);
   assert.deepEqual(calls, ["create", "repair"]);
+  if (testSlow) {
+    await ai.click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "Instructions" }).fill("Synthetic stalled preview");
+    await dialog.getByRole("checkbox", { name: /Send these instructions/ }).check();
+    const stalled = holdNextPreview();
+    await dialog.getByRole("button", { name: "Generate preview" }).click();
+    await stalled.waiting;
+    try {
+      await page.clock.fastForward(98_000);
+      await dialog.getByRole("alert").waitFor();
+      assert.ok(await dialog.getByRole("button", { name: "Generate preview" }).isEnabled());
+      assert.equal(await dialog.getByRole("button", { name: "Save reviewed draft" }).count(), 0);
+      assert.equal(saves, 2);
+      assert.equal(starts, 1);
+      assert.deepEqual(calls, ["create", "repair", "create"], "no automatic generate retries");
+    } finally {
+      stalled.release("abort");
+    }
+    console.log("Chromium virtual clock: slow preview kept waiting at 30s and an unresponsive preview stopped by 98s, without retry or save.");
+  }
   console.log("Chromium: opt-in create and repair, explicit review, save without execution, then manual Start passed.");
 } finally {
   await browser.close();

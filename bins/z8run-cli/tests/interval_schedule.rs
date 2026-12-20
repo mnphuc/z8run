@@ -66,6 +66,29 @@ impl Cli {
         id
     }
 
+    async fn configure_subflow(
+        &self,
+        owner: &str,
+        parent: &Flow,
+        child: &Flow,
+    ) -> std::process::Output {
+        self.command(&[
+            "create-disabled-subflow",
+            "--owner",
+            owner,
+            "--flow",
+            &parent.id.to_string(),
+            "--revision",
+            &parent.updated_at.to_rfc3339(),
+            "--child",
+            &child.id.to_string(),
+            "--child-revision",
+            &child.updated_at.to_rfc3339(),
+            "--seconds",
+            "60",
+        ])
+        .await
+    }
     #[cfg(unix)]
     async fn run_loop(&self) -> RunningLoop {
         use tokio::io::{AsyncBufReadExt, BufReader};
@@ -399,6 +422,8 @@ async fn explicit_cli_bridges_receipts_to_inert_execution_once_and_never_replays
     #[cfg(unix)]
     verify_explicit_run_loop(&cli, &db, owner, &crash_schedule).await;
 
+    verify_scheduled_subflow(&cli, &db, owner, recipient).await;
+
     assert_eq!(count(pool, "manual jobs").await, 0);
     assert_eq!(count(pool, "editor executions").await, 0);
 }
@@ -545,4 +570,307 @@ async fn verify_explicit_run_loop(
         .unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].state, "started");
+}
+
+fn opted_leaf() -> Flow {
+    let mut flow = literal_flow();
+    flow.metadata
+        .positions
+        .insert("accepts_subflow_calls".into(), json!(true));
+    flow
+}
+
+fn one_call_to(target: &Flow) -> Flow {
+    let mut flow = Flow::new("Pinned wrapper fixture");
+    flow.metadata.positions.insert(
+        "canvas_nodes".into(),
+        json!([{"id":"call","data":{"type":"subflow","config":{"workflow_id":target.id}}}]),
+    );
+    flow.metadata
+        .positions
+        .insert("canvas_edges".into(), json!([]));
+    flow
+}
+
+async fn create_pair(cli: &Cli, db: &PgStorage, owner: sqlx::types::Uuid) -> (Flow, Flow, String) {
+    let child = opted_leaf();
+    let parent = one_call_to(&child);
+    db.save_flow_with_user(&child, owner).await.unwrap();
+    db.save_flow_with_user(&parent, owner).await.unwrap();
+    let output = cli
+        .configure_subflow(&owner.to_string(), &parent, &child)
+        .await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let created: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(created["enabled"], false);
+    assert_eq!(created["next_due_at"], Value::Null);
+    assert_eq!(created["child_flow_id"], child.id.to_string());
+    assert_eq!(
+        created["child_flow_revision"],
+        child
+            .updated_at
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+    );
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        cli.enable(&owner.to_string(), &id, 1).await["generation"],
+        2
+    );
+    (parent, child, id)
+}
+
+async fn verify_scheduled_subflow(
+    cli: &Cli,
+    db: &PgStorage,
+    owner: sqlx::types::Uuid,
+    stranger: sqlx::types::Uuid,
+) {
+    let pool = db.pool();
+    let owner_text = owner.to_string();
+    let store = PgIntervalSchedules::new(pool.clone());
+
+    // Ordinary scheduling must not implicitly interpret a Subflow node.
+    let eligible = opted_leaf();
+    let wrapper = one_call_to(&eligible);
+    db.save_flow_with_user(&eligible, owner).await.unwrap();
+    db.save_flow_with_user(&wrapper, owner).await.unwrap();
+    assert!(!cli
+        .command(&[
+            "create-disabled",
+            "--owner",
+            &owner_text,
+            "--flow",
+            &wrapper.id.to_string(),
+            "--revision",
+            &wrapper.updated_at.to_rfc3339(),
+            "--seconds",
+            "60",
+        ])
+        .await
+        .status
+        .success());
+    let mut wrong_revision = eligible.clone();
+    wrong_revision.updated_at -= chrono::Duration::seconds(1);
+    assert!(!cli
+        .configure_subflow(&owner_text, &wrapper, &wrong_revision)
+        .await
+        .status
+        .success());
+    let child_mismatch = opted_leaf();
+    db.save_flow_with_user(&child_mismatch, owner)
+        .await
+        .unwrap();
+    assert!(!cli
+        .configure_subflow(&owner_text, &wrapper, &child_mismatch)
+        .await
+        .status
+        .success());
+
+    let mut nested = one_call_to(&eligible);
+    nested
+        .metadata
+        .positions
+        .insert("accepts_subflow_calls".into(), json!(true));
+    let mut http = opted_leaf();
+    http.metadata.positions["canvas_nodes"][0]["data"] =
+        json!({"type":"http-request","config":{"url":"https://example.invalid"}});
+    let mut vault = opted_leaf();
+    vault.metadata.positions["canvas_nodes"][0]["data"]["config"]["outputValue"] =
+        json!({"secret":"vault:fixture"});
+    for (candidate, candidate_owner) in [
+        (literal_flow(), owner),
+        (opted_leaf(), stranger),
+        (nested, owner),
+        (http, owner),
+        (vault, owner),
+    ] {
+        let wrapper = one_call_to(&candidate);
+        db.save_flow_with_user(&candidate, candidate_owner)
+            .await
+            .unwrap();
+        db.save_flow_with_user(&wrapper, owner).await.unwrap();
+        assert!(!cli
+            .configure_subflow(&owner_text, &wrapper, &candidate)
+            .await
+            .status
+            .success());
+    }
+
+    // A child changed before first enablement cannot arm a schedule.
+    let child = opted_leaf();
+    let wrapper = one_call_to(&child);
+    db.save_flow_with_user(&child, owner).await.unwrap();
+    db.save_flow_with_user(&wrapper, owner).await.unwrap();
+    let created = cli.configure_subflow(&owner_text, &wrapper, &child).await;
+    assert!(created.status.success());
+    let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let id = created["id"].as_str().unwrap();
+    sqlx::query("DELETE FROM flows WHERE id = $1")
+        .bind(child.id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(!cli
+        .command(&[
+            "enable",
+            "--owner",
+            &owner_text,
+            "--schedule",
+            id,
+            "--generation",
+            "1",
+        ])
+        .await
+        .status
+        .success());
+
+    // A parent/child that is no longer eligible at poll time does not
+    // allocate even a receipt or job for its invalid nominal slot.
+    let (_, child, id) = create_pair(cli, db, owner).await;
+    due(pool, &id).await;
+    sqlx::query("DELETE FROM flows WHERE id = $1")
+        .bind(child.id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let before = (count(pool, "receipts").await, count(pool, "jobs").await);
+    assert_eq!(cli.call(&["tick"]).await["tick"]["result"], "invalidated");
+    assert_eq!(
+        (count(pool, "receipts").await, count(pool, "jobs").await),
+        before
+    );
+
+    // Neither tick nor claim can start while a concurrent child write owns
+    // the row; this is not permanent invalidation. Both use the same pin.
+    let (_, child, id) = create_pair(cli, db, owner).await;
+    let forced = due(pool, &id).await;
+    let receipts = count(pool, "receipts").await;
+    let mut writing = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM flows WHERE id = $1 FOR UPDATE")
+        .bind(child.id.to_string())
+        .execute(&mut *writing)
+        .await
+        .unwrap();
+    assert_eq!(cli.call(&["tick"]).await["tick"]["result"], "idle");
+    assert_eq!(cursor(pool, &id).await, forced);
+    assert_eq!(count(pool, "receipts").await, receipts);
+    writing.rollback().await.unwrap();
+
+    let pending = cli.call(&["tick"]).await;
+    let mut writing = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM flows WHERE id = $1 FOR UPDATE")
+        .bind(child.id.to_string())
+        .execute(&mut *writing)
+        .await
+        .unwrap();
+    assert_eq!(cli.call(&["run-one"]).await["state"], "idle");
+    let jobs = store.jobs_owned(owner, id.parse().unwrap()).await.unwrap();
+    assert_eq!(jobs[0].state, "queued");
+    assert!(jobs[0].started_at.is_none());
+    writing.rollback().await.unwrap();
+
+    let completed = cli.call(&["run-one"]).await;
+    assert_eq!(completed["id"], pending["job"]["id"]);
+    assert_eq!(completed["state"], "completed");
+    assert!(completed.get("literal").is_none());
+
+    // Verify the authorized work submitted to the engine is the correct
+    // pinned child's native literal, not the wrapper or another saved flow.
+    due(pool, &id).await;
+    let pending = cli.call(&["tick"]).await;
+    let IntervalClaim::Started(claim) = store.start_one().await.unwrap() else {
+        panic!("could not get authorized child fixture");
+    };
+    assert_eq!(claim.id(), pending["job"]["id"]);
+    assert_eq!(claim.literal(), &json!({"value":3}));
+    store
+        .finish_started(
+            &claim,
+            z8run_storage::interval_schedules::IntervalJobOutcome::Interrupted,
+        )
+        .await
+        .unwrap();
+
+    for late_change in [
+        "child write",
+        "opt-out",
+        "child transfer",
+        "child deletion",
+        "parent write",
+    ] {
+        let (mut parent, mut child, id) = create_pair(cli, db, owner).await;
+        due(pool, &id).await;
+        let pending = cli.call(&["tick"]).await;
+        match late_change {
+            "child write" => {
+                // Keep the JSON revision unchanged, but save again. A new DB
+                // write version alone must fence the old child pin.
+                child.name = "New saved child".into();
+                db.save_flow_with_user(&child, owner).await.unwrap();
+            }
+            "opt-out" => {
+                // Also test the opt-in guard independently of revision timestamps.
+                sqlx::query("UPDATE flows SET data = jsonb_set(data, '{metadata,positions,accepts_subflow_calls}', 'false'::jsonb) WHERE id = $1")
+                    .bind(child.id.to_string()).execute(pool).await.unwrap();
+            }
+            "child transfer" => {
+                sqlx::query("UPDATE flows SET user_id = $2 WHERE id = $1")
+                    .bind(child.id.to_string())
+                    .bind(stranger.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            "child deletion" => {
+                sqlx::query("DELETE FROM flows WHERE id = $1")
+                    .bind(child.id.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap();
+            }
+            "parent write" => {
+                parent.name = "New saved wrapper".into();
+                db.save_flow_with_user(&parent, owner).await.unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let result = cli.call(&["run-one"]).await;
+        assert_eq!(result["id"], pending["job"]["id"], "{late_change}");
+        assert_eq!(result["state"], "interrupted", "{late_change}");
+        let status = cli
+            .call(&["status", "--owner", &owner_text, "--schedule", &id])
+            .await;
+        assert_eq!(status["schedule"]["enabled"], false, "{late_change}");
+        assert_eq!(status["schedule"]["generation"], 3, "{late_change}");
+        assert_eq!(
+            status["schedule"]["next_due_at"],
+            Value::Null,
+            "{late_change}"
+        );
+        assert_eq!(status["jobs"][0]["state"], "interrupted", "{late_change}");
+        assert_eq!(
+            status["jobs"][0]["started_at"],
+            Value::Null,
+            "{late_change}"
+        );
+        assert!(
+            !cli.command(&[
+                "enable",
+                "--owner",
+                &owner_text,
+                "--schedule",
+                &id,
+                "--generation",
+                "3",
+            ])
+            .await
+            .status
+            .success(),
+            "{late_change}"
+        );
+    }
 }

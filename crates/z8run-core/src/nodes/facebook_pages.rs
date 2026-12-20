@@ -10,14 +10,25 @@ use std::time::Duration;
 
 const KIND: &str = "facebook-pages";
 const GRAPH_ORIGIN: &str = "https://graph.facebook.com";
-const GRAPH_VERSION: &str = "v26.0";
-const FIELDS: &str = "id,name,category,link";
+const PAGE_FIELDS: &str = "id,name,category,link";
+const POST_FIELDS: &str = "id,message,created_time";
+const MAX_POSTS: usize = 25;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Action {
+    #[default]
+    GetPage,
+    ListPublishedPosts,
+}
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 
 #[derive(Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
     page_id: String,
+    action: Action,
+    limit: usize,
     token: String,
     timeout: u64,
 }
@@ -26,6 +37,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             page_id: String::new(),
+            action: Action::default(),
+            limit: 10,
             token: String::new(),
             timeout: 5000,
         }
@@ -38,11 +51,7 @@ fn config_error(message: &'static str) -> Z8Error {
 
 impl Config {
     fn validate(&self) -> Z8Result<()> {
-        if self.page_id.is_empty()
-            || self.page_id.len() > 32
-            || self.page_id.starts_with('0')
-            || !self.page_id.bytes().all(|byte| byte.is_ascii_digit())
-        {
+        if !valid_id(&self.page_id) {
             return Err(config_error("enter a numeric Facebook Page ID as text"));
         }
         if self.token.is_empty()
@@ -57,6 +66,13 @@ impl Config {
                 "a valid Page access token from Vault is required",
             ));
         }
+        if matches!(self.action, Action::ListPublishedPosts)
+            && !(1..=MAX_POSTS).contains(&self.limit)
+        {
+            return Err(config_error(
+                "published post limit must be between 1 and 25",
+            ));
+        }
         if !(100..=15_000).contains(&self.timeout) {
             return Err(config_error("timeout must be 100–15000 milliseconds"));
         }
@@ -65,13 +81,57 @@ impl Config {
 
     fn url(&self, origin: &Url) -> Url {
         let mut url = origin.clone();
-        url.path_segments_mut()
-            .expect("the Graph API URL is hierarchical")
-            .clear()
-            .extend([GRAPH_VERSION, self.page_id.as_str()]);
-        url.query_pairs_mut().clear().append_pair("fields", FIELDS);
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("fixed Graph origin is hierarchical");
+            path.clear();
+            match self.action {
+                Action::GetPage => path.extend(["v26.0", self.page_id.as_str()]),
+                Action::ListPublishedPosts => {
+                    path.extend(["v27.0", self.page_id.as_str(), "published_posts"])
+                }
+            };
+        }
+        {
+            let mut query = url.query_pairs_mut();
+            query.clear();
+            match self.action {
+                Action::GetPage => query.append_pair("fields", PAGE_FIELDS),
+                Action::ListPublishedPosts => query
+                    .append_pair("fields", POST_FIELDS)
+                    .append_pair("limit", &self.limit.to_string()),
+            };
+        }
         url
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && !id.starts_with('0')
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[derive(Deserialize)]
+struct PostPage {
+    data: Vec<Post>,
+    paging: Option<Paging>,
+}
+
+#[derive(Deserialize)]
+struct Paging {
+    // Provider URLs/cursors can carry credentials. Only read whether there is
+    // another page; never persist, follow, or expose the supplied URL.
+    next: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Post {
+    id: String,
+    message: Option<String>,
+    created_time: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -115,7 +175,7 @@ impl Failure {
                 "redirect_refused",
                 "Facebook redirected the request; no redirect was followed",
             ),
-            (429, _) | (_, Some(4 | 17 | 32 | 341 | 613)) => {
+            (429, _) | (_, Some(4 | 17 | 32 | 341 | 613 | 80001)) => {
                 ("rate_limited", "Facebook Graph API rate limit reached")
             }
             (401, _) | (_, Some(102 | 190)) => (
@@ -152,7 +212,7 @@ struct FacebookPagesNode {
 }
 
 impl FacebookPagesNode {
-    async fn get_page(&self, client: &EgressClient, origin: &Url) -> Result<Page, Failure> {
+    async fn fetch(&self, client: &EgressClient, origin: &Url) -> Result<Value, Failure> {
         let url = self.config.url(origin);
         let response = client
             .get(url.as_str())
@@ -206,15 +266,56 @@ impl FacebookPagesNode {
         }
         let invalid = || Failure {
             code: "invalid_response",
-            message: "Facebook returned an invalid Page response",
+            message: "Facebook returned an invalid Graph response",
             status: Some(status),
             graph_code: None,
         };
-        let page: Page = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if page.id != self.config.page_id || page.name.trim().is_empty() {
-            return Err(invalid());
+        match self.config.action {
+            Action::GetPage => {
+                let page: Page = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                if page.id != self.config.page_id || page.name.trim().is_empty() {
+                    return Err(invalid());
+                }
+                Ok(json!({"page":page}))
+            }
+            Action::ListPublishedPosts => {
+                let mut page: PostPage = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                let has_more = page.data.len() > self.config.limit
+                    || page
+                        .paging
+                        .is_some_and(|paging| paging.next.is_some_and(|next| !next.is_empty()));
+                page.data.truncate(self.config.limit);
+                for post in &mut page.data {
+                    if !post
+                        .id
+                        .split_once('_')
+                        .is_some_and(|(owner, id)| owner == self.config.page_id && valid_id(id))
+                    {
+                        return Err(invalid());
+                    }
+                    if post.id.contains(&self.config.token) {
+                        return Err(invalid());
+                    }
+                    // Don't allow an upstream echo of the credential in the
+                    // two free-form properties we intentionally expose.
+                    if post
+                        .message
+                        .as_deref()
+                        .is_some_and(|m| m.contains(&self.config.token))
+                    {
+                        post.message = None;
+                    }
+                    if post
+                        .created_time
+                        .as_deref()
+                        .is_some_and(|date| date.contains(&self.config.token))
+                    {
+                        post.created_time = None;
+                    }
+                }
+                Ok(json!({"posts":page.data,"has_more":has_more}))
+            }
         }
-        Ok(page)
     }
 }
 
@@ -241,8 +342,8 @@ impl NodeExecutor for FacebookPagesNode {
             .map_or((client, &origin), |(c, u)| (c, u));
         #[cfg(not(test))]
         let origin = &origin;
-        let (port, payload) = match self.get_page(client, origin).await {
-            Ok(page) => ("output", json!({"page":page})),
+        let (port, payload) = match self.fetch(client, origin).await {
+            Ok(payload) => ("output", payload),
             Err(error) => ("error", error.payload()),
         };
         Ok(vec![msg.derive(msg.source_node, port, payload)])
@@ -380,19 +481,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn real_flow_routes_normalized_page_from_mock_graph() {
-        let upstream = json!({"id":PAGE_ID,"name":"Example Page","category":"Local business",
-            "link":"https://www.facebook.com/example-page","access_token":"must not be echoed"})
-        .to_string();
-        let (factory, requests) = mock(vec![("200 OK", "", upstream)]).await;
+    async fn run_engine(factory: MockFactory, config: Value) -> Value {
         let engine = FlowEngine::new();
         crate::nodes::register_builtin_nodes(&engine).await;
         assert!(engine.has_node_type(KIND).await);
         engine.register_node_type(Arc::new(factory)).await;
-        let page = Node::new("Get Page", KIND)
+        let page = Node::new("Facebook Pages", KIND)
             .with_output("output", PortType::Object)
-            .with_config(config());
+            .with_config(config);
         let downstream = Node::new("Output", "debug").with_input("input", PortType::Any);
         let downstream_id = downstream.id;
         let edge = Edge::new(page.id, "output", downstream_id, "input");
@@ -403,7 +499,7 @@ mod tests {
         flow.edges.push(edge);
         let mut events = engine.subscribe_events();
         engine.execute(flow).await.unwrap();
-        let downstream_payload = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 match events.recv().await.unwrap() {
                     EngineEvent::NodeCompleted {
@@ -424,7 +520,16 @@ mod tests {
             }
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_flow_routes_normalized_page_from_mock_graph() {
+        let upstream = json!({"id":PAGE_ID,"name":"Example Page","category":"Local business",
+            "link":"https://www.facebook.com/example-page","access_token":"must not be echoed"})
+        .to_string();
+        let (factory, requests) = mock(vec![("200 OK", "", upstream)]).await;
+        let downstream_payload = run_engine(factory, config()).await;
         assert_eq!(
             downstream_payload,
             json!({"page":{"id":PAGE_ID,"name":"Example Page",
@@ -438,6 +543,112 @@ mod tests {
         );
         assert!(requests[0].contains(&format!("authorization: Bearer {FAKE_TOKEN}")));
         assert!(!request_line.contains(FAKE_TOKEN));
+    }
+
+    fn posts_config(limit: usize) -> Value {
+        json!({"action":"listPublishedPosts","limit":limit,"pageId":PAGE_ID,"token":FAKE_TOKEN})
+    }
+
+    #[test]
+    fn published_posts_rejects_custom_endpoints_fields_and_out_of_range_limits() {
+        let config: Config = serde_json::from_value(posts_config(25)).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.url(&Url::parse(GRAPH_ORIGIN).unwrap()).as_str(),
+            format!("https://graph.facebook.com/v27.0/{PAGE_ID}/published_posts?fields=id%2Cmessage%2Ccreated_time&limit=25"));
+        for limit in [0, 26, 100] {
+            let config: Config = serde_json::from_value(posts_config(limit)).unwrap();
+            assert!(config.validate().is_err());
+        }
+        for (field, value) in [
+            ("action", json!("publish")),
+            ("limit", json!("5")),
+            ("fields", json!("access_token")),
+            ("cursor", json!("raw-cursor")),
+            ("baseUrl", json!("https://another.example.test")),
+        ] {
+            let mut config = posts_config(1);
+            config[field] = value;
+            assert!(serde_json::from_value::<Config>(config).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn real_flow_routes_one_bounded_page_of_published_posts_without_graph_secrets() {
+        let first_id = format!("{PAGE_ID}_100");
+        let second_id = format!("{PAGE_ID}_101");
+        let upstream = json!({
+            "data":[
+                {"id":first_id,"message":"An ordinary published post","created_time":"2026-12-20T09:00:00+0000","from":{"id":"private"}, "access_token":FAKE_TOKEN},
+                {"id":second_id,"message":format!("Provider echoed {FAKE_TOKEN}")},
+                {"id":format!("{PAGE_ID}_102"),"message":"Unexpected extra row"}
+            ],
+            "paging": {"cursors":{"after":"raw cursor"}, "next":format!("https://example.test/?access_token={FAKE_TOKEN}")},
+            "summary": {"raw": "private info"}
+        }).to_string();
+        let (factory, requests) = mock(vec![("200 OK", "", upstream)]).await;
+        let result = run_engine(factory, posts_config(2)).await;
+        assert_eq!(
+            result,
+            json!({"posts":[
+            {"id":first_id,"message":"An ordinary published post","created_time":"2026-12-20T09:00:00+0000"},
+            {"id":second_id,"message":null,"created_time":null}
+        ],"has_more":true})
+        );
+        assert!(!result.to_string().contains(FAKE_TOKEN));
+        let captured = requests.await.unwrap();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].lines().next().unwrap(),
+            format!("GET /v27.0/{PAGE_ID}/published_posts?fields=id%2Cmessage%2Ccreated_time&limit=2 HTTP/1.1"));
+        assert!(captured[0].contains(&format!("authorization: Bearer {FAKE_TOKEN}")));
+    }
+
+    #[tokio::test]
+    async fn list_handles_empty_page_wrong_page_and_provider_quota() {
+        let (factory, requests) = mock(vec![
+            (
+                "200 OK",
+                "",
+                json!({"data":[],"paging":{"cursors":{"after":"not a next URL"}}}).to_string(),
+            ),
+            ("200 OK", "", json!({"data":[{"id":"222_333"}]}).to_string()),
+            ("200 OK", "", json!({"data":null}).to_string()),
+            (
+                "400 Bad Request",
+                "",
+                json!({"error":{"code":80001,"message":FAKE_TOKEN}}).to_string(),
+            ),
+        ])
+        .await;
+        let mut node = FacebookPagesNode {
+            config: Config::default(),
+            mock: Some((factory.0, factory.1)),
+        };
+        node.configure(posts_config(3)).await.unwrap();
+        for (port, payload) in [
+            ("output", json!({"posts":[],"has_more":false})),
+            ("error", json!({"code":"invalid_response","status":200})),
+            ("error", json!({"code":"invalid_response","status":200})),
+            (
+                "error",
+                json!({"code":"rate_limited","status":400,"graph_code":80001}),
+            ),
+        ] {
+            let result = node
+                .process(FlowMessage::new(
+                    uuid::Uuid::now_v7(),
+                    "input",
+                    Value::Null,
+                    uuid::Uuid::now_v7(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(result[0].source_port, port);
+            for (key, value) in payload.as_object().unwrap() {
+                assert_eq!(&result[0].payload[key], value);
+            }
+            assert!(!result[0].payload.to_string().contains(FAKE_TOKEN));
+        }
+        assert_eq!(requests.await.unwrap().len(), 4);
     }
 
     #[tokio::test]

@@ -7,7 +7,21 @@ it("creates a text-ID Facebook Pages node with Vault guidance and no URL overrid
   expect(def).toBeDefined();
   if (!def) throw new Error("Facebook Pages node definition missing");
   const node = createNodeData(def);
-  expect(node.config).toEqual({ pageId: "", token: "", timeout: 5000 });
+  expect(node.config).toEqual({
+    action: "getPage",
+    pageId: "",
+    limit: 10,
+    token: "",
+    timeout: 5000,
+  });
+  expect(
+    lookupField(node.type, "action")?.options?.map(({ value }) => value),
+  ).toEqual(["getPage", "listPublishedPosts"]);
+  expect(lookupField(node.type, "limit")).toMatchObject({
+    type: "number",
+    min: 1,
+    max: 25,
+  });
   expect(node.outputs.map((output) => output.id)).toEqual(["output", "error"]);
   expect(lookupField(node.type, "pageId")?.type).toBe("text");
   expect(lookupField(node.type, "token")?.placeholder).toMatch(/^vault:/);

@@ -417,6 +417,9 @@ node scripts/smoke-manual-queue.mjs ./target/debug/z8run
 node scripts/smoke-distributed-manual-queue.mjs ./target/debug/z8run
 ```
 
+See the [network-isolated Docker verification](crates/z8run-api/DISTRIBUTED_MANUAL_VERIFICATION.md)
+for separate API and worker addresses with one disposable PostgreSQL.
+
 ### Authenticated HTTP requests and page collection
 
 The HTTP Request node accepts optional `auth` and `pagination` objects in

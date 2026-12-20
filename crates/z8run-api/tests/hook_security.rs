@@ -1854,7 +1854,7 @@ async fn check_facebook_pages_vault_routes(app: &Router, state: &AppState, alice
     let reference = "vault:facebook-fixture";
     let nodes = |token: &str| {
         vec![json!({"id":"page","data":{"type":"facebook-pages",
-            "config":{"pageId":"12345678901234567890123","token":token}}})]
+            "config":{"action":"listPublishedPosts","limit":5,"pageId":"12345678901234567890123","token":token}}})]
     };
     let flow = create_flow(app, alice, nodes(""), vec![]).await;
     let detail = format!("/api/v1/flows/{flow}");
@@ -1904,6 +1904,11 @@ async fn check_facebook_pages_vault_routes(app: &Router, state: &AppState, alice
         detail_body["canvas_nodes"][0]["data"]["config"]["token"],
         reference
     );
+    assert_eq!(
+        detail_body["canvas_nodes"][0]["data"]["config"]["action"],
+        "listPublishedPosts"
+    );
+    assert_eq!(detail_body["canvas_nodes"][0]["data"]["config"]["limit"], 5);
     assert!(!detail_body.to_string().contains(fixture_token));
 
     let (status, bob_flow) =
@@ -1923,6 +1928,7 @@ async fn check_facebook_pages_vault_routes(app: &Router, state: &AppState, alice
         assert_eq!(configs.len(), 2);
         assert_eq!(configs[0]["token"], fixture_token);
         assert_eq!(configs[1]["token"], reference);
+        assert!(configs.iter().all(|config| config["action"] == "listPublishedPosts" && config["limit"] == 5));
     }
     state
         .engine

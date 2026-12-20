@@ -118,6 +118,22 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "facebook-pages:action": {
+    type: "select",
+    defaultValue: "getPage",
+    options: [
+      { value: "getPage", label: "Get Page details" },
+      { value: "listPublishedPosts", label: "List published posts" },
+    ],
+  },
+  "facebook-pages:limit": {
+    type: "number",
+    min: 1,
+    max: 25,
+    step: 1,
+    defaultValue: 10,
+    hint: "Read a single page. No additional pages are fetched.",
+  },
   "facebook-pages:pageId": {
     type: "text",
     placeholder: "Numeric Facebook Page ID",

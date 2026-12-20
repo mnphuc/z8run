@@ -216,13 +216,19 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     label: "Facebook Pages",
     category: "process",
     icon: "FileText",
-    description: "Read basic information about a Facebook Page",
+    description: "Read Page details or one page of published Facebook posts",
     inputs: [{ id: "input", name: "Input", type: "any" }],
     outputs: [
-      { id: "output", name: "Page", type: "object" },
+      { id: "output", name: "Result", type: "object" },
       { id: "error", name: "Error", type: "any" },
     ],
-    defaultConfig: { pageId: "", token: "", timeout: 5000 },
+    defaultConfig: {
+      action: "getPage",
+      pageId: "",
+      limit: 10,
+      token: "",
+      timeout: 5000,
+    },
   },
   {
     type: "github-issues",

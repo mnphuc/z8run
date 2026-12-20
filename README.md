@@ -212,11 +212,10 @@ z8run info                             # Show system information
 
 ### Assessing a migration from n8n
 
-Run the local compatibility audit with Node.js 22 or newer:
+Run the local compatibility audit with the Rust CLI. No Node.js or running server is required:
 
 ```sh
-node scripts/audit-n8n.mjs workflow.json
-node --test scripts/audit-n8n.test.mjs
+z8run audit-n8n workflow.json
 ```
 
 It accepts a workflow export or an array of exports and reports potential z8run

@@ -6,6 +6,7 @@
 mod desktop;
 mod init;
 mod interval_schedule;
+mod n8n_audit;
 mod n8n_converter;
 mod secrets;
 
@@ -93,6 +94,12 @@ enum Commands {
     /// Show system information
     Info,
 
+    /// Audit n8n JSON exports for migration compatibility (offline)
+    AuditN8n {
+        /// Path to the n8n workflow JSON export or array of exports
+        file: std::path::PathBuf,
+    },
+
     /// Convert a supported n8n JSON export to z8run JSON on stdout (offline)
     ConvertN8n {
         /// Path to the n8n workflow JSON export
@@ -133,7 +140,15 @@ enum PluginAction {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Offline conversion does not need dotenv, stored server config or tracing.
+    // Offline n8n commands do not need dotenv, stored config or tracing.
+    if let Ok(Cli {
+        command: Some(Commands::AuditN8n { file }),
+        ..
+    }) = Cli::try_parse()
+    {
+        return write_n8n_audit(&file);
+    }
+
     if let Ok(Cli {
         command: Some(Commands::ConvertN8n { file }),
         ..
@@ -218,6 +233,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Commands::Info) => {
             cmd_info();
         }
+        Some(Commands::AuditN8n { file }) => {
+            write_n8n_audit(&file)?;
+        }
         Some(Commands::ConvertN8n { file }) => {
             n8n_converter::write_converted_export(&file, std::io::stdout().lock())?;
         }
@@ -226,6 +244,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn write_n8n_audit(file: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write;
+    let report = n8n_audit::read_and_audit_n8n_export(file)?;
+    let mut stdout = std::io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &report)?;
+    writeln!(stdout)?;
     Ok(())
 }
 

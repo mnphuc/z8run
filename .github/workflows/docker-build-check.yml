@@ -1,0 +1,54 @@
+name: Docker build check (no publish)
+
+on:
+  push:
+    branches: [dot/docker-build-check]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify local Linux images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build API without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: z8run-api:build-check
+      - name: Check API startup without published ports
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none z8run-api:build-check --version
+          container="$(docker run --detach --network none z8run-api:build-check)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for i in $(seq 1 30); do
+            if docker exec "$container" curl --fail --silent --show-error --max-time 2 http://127.0.0.1:7700/api/v1/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs "$container"
+          exit 1
+      - name: Build editor image without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./deploy/Dockerfile.nginx
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: z8run-nginx:build-check
+      - name: Check nginx configuration
+        run: docker run --rm --network none z8run-nginx:build-check nginx -t

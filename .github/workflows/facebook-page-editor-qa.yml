@@ -1,0 +1,60 @@
+name: Facebook Pages editor QA
+on:
+  push:
+    branches: [dot/facebook-page-editor-qa]
+    paths: [.github/workflows/facebook-page-editor-qa.yml]
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Check dashboard
+        working-directory: frontend
+        run: |
+          npm ci --no-audit
+          npm run check
+          npm test
+          npm run build
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the exact local API
+        run: cargo build --locked --bin z8run
+      - name: Install the pinned browser harness
+        run: |
+          npm install --prefix .qa-browser --ignore-scripts --no-package-lock --no-audit playwright@1.58.2
+          .qa-browser/node_modules/.bin/playwright install --with-deps chromium
+      - name: Exercise dashboard credentials and the signed local webhook
+        env:
+          Z8_NO_BROWSER: '1'
+          NODE_OPTIONS: --dns-result-order=ipv4first
+        run: |
+          set -euo pipefail
+          data_dir=$(mktemp -d)
+          target/debug/z8run --data-dir "$data_dir" serve --bind 127.0.0.1 --port 7700 > "$data_dir/api.log" 2>&1 &
+          api_pid=$!
+          npm --prefix frontend run dev -- --host 127.0.0.1 --port 47531 --strictPort > "$data_dir/ui.log" 2>&1 &
+          ui_pid=$!
+          trap 'kill "$api_pid" "$ui_pid" 2>/dev/null || true; rm -rf "$data_dir"' EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:47531/api/v1/health >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:47531/api/v1/health >/dev/null
+          cp scripts/smoke-facebook-editor.qa.mjs .qa-browser/browser.mjs
+          cp scripts/convert-n8n.mjs .qa-browser/
+          cp -r scripts/fixtures .qa-browser/
+          timeout 130s node .qa-browser/browser.mjs

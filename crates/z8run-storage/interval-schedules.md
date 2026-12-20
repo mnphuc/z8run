@@ -1,11 +1,12 @@
 # PostgreSQL interval jobs (explicit operator CLI)
 
-This lane accepts only one saved, standalone literal Function node without
-a handler, environment overrides, or Vault references. It is separate from
+This lane runs only a saved literal Function node without a handler,
+environment overrides, or Vault references. The operator may separately opt
+into a one-node Subflow wrapper of that same literal shape. It is separate from
 the manual job queue. It is not general workflow scheduling: ordinary
 `serve` and Start never create, enable, poll, or run interval jobs. There is
 no recurring process unless explicitly launched by an operator, and no cron
-syntax, editor control, or scheduled subflow support.
+syntax, editor control, or general scheduled subflow support.
 
 An operator with access to migrated PostgreSQL may use `Z8_DB_URL` (or
 `interval-schedule --db-url`). Do not run these commands against a live database
@@ -44,6 +45,33 @@ before using the commands; this CLI does not migrate implicitly.
 6. `z8run interval-schedule status --owner OWNER --schedule ID` shows the
    current generation and latest 20 job states without literal data. This
    lightweight lane does not write ordinary editor execution history.
+
+## Opt-in one-level Subflow wrapper (PostgreSQL migration V14)
+
+Save a standalone wrapper with exactly one Subflow node configured for one
+child workflow ID, no edges, and no handler or environment overrides. The
+child must belong to the same owner, set `accepts_subflow_calls` to true, and
+contain only one eligible literal Function. Loops, nested calls, trigger nodes,
+network/provider nodes, request/response nodes, and Vault references are not
+supported. This lane does not use the ordinary workflow initializer or accept
+runtime inputs.
+
+```text
+z8run interval-schedule create-disabled-subflow --owner OWNER --flow PARENT --revision PARENT_UPDATED_AT --child CHILD --child-revision CHILD_UPDATED_AT --seconds 60
+```
+
+Require exact saved revisions for both workflows. The schedule stays disabled
+until the normal explicit `enable` command. Ownership, the child's opt-in,
+and both saved revisions and database write versions are rechecked before
+planning and again under row locks before claiming. Re-saving either workflow,
+revoking child opt-in, transferring its ownership, or deleting it invalidates
+that pin; no fallback to the latest revision. A queued job invalidated at
+claim is marked interrupted without a start, and its schedule is disabled.
+A temporary child lock delays a poll without changing the schedule. A
+successfully claimed job uses only the authorized child's inlined literal;
+the wrapper is not a separate execution, and no child data is returned to
+CLI status or logs. Revocation that commits *after* a durable claim does not
+cancel an already authorized literal.
 
 A crash after start leaves the job visible as `started`, blocking the lane
 rather than risking a replay. There is no automatic recovery or reset; inspect

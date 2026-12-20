@@ -67,6 +67,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_interval_jobs_inflight
     ON workflow_interval_jobs(schedule_id) WHERE state IN ('queued', 'started');
 "#;
 
+// No child FK: a deleted child must leave its invalid pin visible instead
+// of deleting the parent schedule or changing it to an ordinary literal.
+pub(crate) const PG_SUBFLOW_MIGRATION: &str = r#"
+ALTER TABLE workflow_interval_schedules
+    ADD COLUMN child_flow_id TEXT,
+    ADD COLUMN child_flow_revision TEXT,
+    ADD COLUMN child_flow_updated_at TIMESTAMPTZ,
+    ADD CONSTRAINT workflow_interval_child_pin CHECK (
+        (child_flow_id IS NULL AND child_flow_revision IS NULL AND child_flow_updated_at IS NULL)
+        OR (child_flow_id IS NOT NULL AND child_flow_id <> flow_id
+            AND child_flow_revision IS NOT NULL AND child_flow_updated_at IS NOT NULL)
+    );
+"#;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
     #[error("interval must be between 60 and 86400 seconds")]
@@ -80,6 +94,10 @@ pub struct IntervalSchedule {
     pub id: String,
     pub flow_id: String,
     pub flow_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_flow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_flow_revision: Option<String>,
     pub interval_seconds: i32,
     pub generation: i64,
     pub enabled: bool,
@@ -174,6 +192,10 @@ pub struct PgIntervalSchedules {
 #[derive(sqlx::FromRow)]
 struct LockedSchedule {
     id: String,
+    flow_id: String,
+    wrapper_data: Option<Value>,
+    #[sqlx(flatten)]
+    child: ChildPinColumns,
     owner_id: String,
     flow_revision: String,
     flow_updated_at: DateTime<Utc>,
@@ -188,6 +210,7 @@ struct LockedSchedule {
 #[derive(sqlx::FromRow)]
 struct LockedIntervalJob {
     id: String,
+    schedule_id: String,
     job_generation: i64,
     current_flow: Value,
     flow_id: String,
@@ -197,6 +220,8 @@ struct LockedIntervalJob {
 
 #[derive(sqlx::FromRow)]
 struct ClaimSchedule {
+    #[sqlx(flatten)]
+    child: ChildPinColumns,
     owner_id: String,
     flow_revision: String,
     flow_updated_at: DateTime<Utc>,
@@ -205,6 +230,38 @@ struct ClaimSchedule {
     current_owner: Option<String>,
     current_revision: Option<String>,
     current_updated_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ChildPinColumns {
+    child_flow_id: Option<String>,
+    child_flow_revision: Option<String>,
+    child_flow_updated_at: Option<DateTime<Utc>>,
+}
+
+impl ChildPinColumns {
+    async fn authorize(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        parent: &Value,
+        owner: &str,
+        parent_id: &str,
+    ) -> Result<Option<Value>, sqlx::Error> {
+        let (Some(child), Some(revision), Some(stamp)) = (
+            &self.child_flow_id,
+            &self.child_flow_revision,
+            self.child_flow_updated_at,
+        ) else {
+            return Ok(None);
+        };
+        if child == parent_id || subflow_target(parent).as_deref() != Some(child.as_str()) {
+            return Ok(None);
+        }
+        Ok(lock_leaf(tx, owner, child, revision)
+            .await?
+            .filter(|(_, current_stamp)| *current_stamp == stamp)
+            .map(|(literal, _)| literal))
+    }
 }
 
 impl LockedIntervalJob {
@@ -229,8 +286,12 @@ impl LockedSchedule {
     }
 }
 
-const SELECT_LOCKABLE: &str = "SELECT s.id, s.owner_id, s.flow_revision, s.flow_updated_at,
-    s.generation, s.enabled, s.next_due_at, f.user_id AS current_owner,
+const SELECT_LOCKABLE: &str =
+    "SELECT s.id, s.flow_id, s.owner_id, s.flow_revision, s.flow_updated_at,
+    s.generation, s.enabled, s.next_due_at, s.child_flow_id, s.child_flow_revision,
+    s.child_flow_updated_at,
+    CASE WHEN s.child_flow_id IS NOT NULL THEN f.data END AS wrapper_data,
+    f.user_id AS current_owner,
     f.data->>'updated_at' AS current_revision, f.updated_at AS current_updated_at
     FROM workflow_interval_schedules s JOIN flows f ON f.id = s.flow_id";
 
@@ -249,6 +310,42 @@ impl PgIntervalSchedules {
         expected_revision: DateTime<Utc>,
         interval_seconds: i32,
     ) -> Result<Option<IntervalSchedule>, ScheduleError> {
+        self.create(owner, flow, expected_revision, interval_seconds, None)
+            .await
+    }
+
+    /// Separately opt into a wrapper that only calls one opted-in literal child.
+    /// Callers provide exact saved revisions for both rows; never resolve latest.
+    pub async fn create_disabled_subflow(
+        &self,
+        owner: Uuid,
+        parent: Uuid,
+        parent_revision: DateTime<Utc>,
+        child: Uuid,
+        child_revision: DateTime<Utc>,
+        interval_seconds: i32,
+    ) -> Result<Option<IntervalSchedule>, ScheduleError> {
+        if parent == child {
+            return Ok(None);
+        }
+        self.create(
+            owner,
+            parent,
+            parent_revision,
+            interval_seconds,
+            Some((child, child_revision)),
+        )
+        .await
+    }
+
+    async fn create(
+        &self,
+        owner: Uuid,
+        flow: Uuid,
+        expected_revision: DateTime<Utc>,
+        interval_seconds: i32,
+        child: Option<(Uuid, DateTime<Utc>)>,
+    ) -> Result<Option<IntervalSchedule>, ScheduleError> {
         if !(MIN_INTERVAL_SECONDS..=MAX_INTERVAL_SECONDS).contains(&interval_seconds) {
             return Err(ScheduleError::InvalidInterval);
         }
@@ -266,14 +363,33 @@ impl PgIntervalSchedules {
         .bind(&revision)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((_, updated_at)) = snapshot.filter(|(data, _)| eligible_literal(data)) else {
+        let Some((data, updated_at)) = snapshot else {
             return Ok(None);
+        };
+        let (child_id, child_revision, child_updated_at) = match child {
+            None if literal_value(&data).is_some() => (None, None, None),
+            None => return Ok(None),
+            Some((child, revision)) => {
+                let child = child.to_string();
+                if subflow_target(&data).as_deref() != Some(child.as_str()) {
+                    return Ok(None);
+                }
+                let revision = revision.to_rfc3339_opts(SecondsFormat::AutoSi, true);
+                let Some((_, child_updated_at)) =
+                    lock_leaf(&mut tx, &owner, &child, &revision).await?
+                else {
+                    return Ok(None);
+                };
+                (Some(child), Some(revision), Some(child_updated_at))
+            }
         };
         let schedule = sqlx::query_as(
             "INSERT INTO workflow_interval_schedules
-             (id, flow_id, owner_id, flow_revision, flow_updated_at, interval_seconds)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (flow_id, owner_id) DO NOTHING
-             RETURNING id, flow_id, flow_revision, interval_seconds, generation, enabled, next_due_at",
+             (id, flow_id, owner_id, flow_revision, flow_updated_at, interval_seconds,
+              child_flow_id, child_flow_revision, child_flow_updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (flow_id, owner_id) DO NOTHING
+             RETURNING id, flow_id, flow_revision, interval_seconds, generation, enabled, next_due_at,
+                       child_flow_id, child_flow_revision",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(&flow)
@@ -281,6 +397,9 @@ impl PgIntervalSchedules {
         .bind(&revision)
         .bind(updated_at)
         .bind(interval_seconds)
+        .bind(child_id)
+        .bind(child_revision)
+        .bind(child_updated_at)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -294,7 +413,7 @@ impl PgIntervalSchedules {
     ) -> Result<Option<IntervalSchedule>, ScheduleError> {
         Ok(sqlx::query_as(
             "SELECT s.id, s.flow_id, s.flow_revision, s.interval_seconds, s.generation,
-                    s.enabled, s.next_due_at
+                    s.enabled, s.next_due_at, s.child_flow_id, s.child_flow_revision
              FROM workflow_interval_schedules s JOIN flows f ON f.id = s.flow_id
              WHERE s.id = $1 AND s.owner_id = $2 AND f.user_id = $2",
         )
@@ -333,13 +452,27 @@ impl PgIntervalSchedules {
         if locked.enabled == enabled || (enabled && !locked.current()) {
             return Ok(None);
         }
+        if enabled && locked.child.child_flow_id.is_some() {
+            let Some(parent) = &locked.wrapper_data else {
+                return Ok(None);
+            };
+            if locked
+                .child
+                .authorize(&mut tx, parent, &locked.owner_id, &locked.flow_id)
+                .await?
+                .is_none()
+            {
+                return Ok(None);
+            }
+        }
         let updated: IntervalSchedule = sqlx::query_as(
             "UPDATE workflow_interval_schedules
              SET enabled = $2, generation = generation + 1,
                  next_due_at = CASE WHEN $2 THEN clock_timestamp() + make_interval(secs => interval_seconds)
                                     ELSE NULL END
              WHERE id = $1
-             RETURNING id, flow_id, flow_revision, interval_seconds, generation, enabled, next_due_at",
+             RETURNING id, flow_id, flow_revision, interval_seconds, generation, enabled, next_due_at,
+                       child_flow_id, child_flow_revision",
         )
         .bind(&locked.id)
         .bind(enabled)
@@ -418,15 +551,31 @@ impl PgIntervalSchedules {
                 skipped_slots: None,
             });
         };
-        if !next.current() {
-            sqlx::query(
-                "UPDATE workflow_interval_schedules
-                 SET enabled = FALSE, next_due_at = NULL, generation = generation + 1 WHERE id = $1",
-            )
-            .bind(&next.id)
-            .execute(&mut *tx)
-            .await?;
-            interrupt_queued(&mut tx, &next.id).await?;
+        let child_current = if next.current() && next.child.child_flow_id.is_some() {
+            match &next.wrapper_data {
+                Some(parent) => match next
+                    .child
+                    .authorize(&mut tx, parent, &next.owner_id, &next.flow_id)
+                    .await
+                {
+                    Ok(literal) => literal.is_some(),
+                    Err(error) if lock_busy(&error) => {
+                        tx.rollback().await?;
+                        return Ok(EnqueueTick {
+                            tick: Tick::Idle,
+                            job: None,
+                            skipped_slots: None,
+                        });
+                    }
+                    Err(error) => return Err(error.into()),
+                },
+                None => false,
+            }
+        } else {
+            true
+        };
+        if !next.current() || !child_current {
+            invalidate_schedule(&mut tx, &next.id).await?;
             tx.commit().await?;
             return Ok(EnqueueTick {
                 tick: Tick::Invalidated,
@@ -505,6 +654,7 @@ impl PgIntervalSchedules {
         let mut tx = self.pool.begin().await?;
         let job: Option<LockedIntervalJob> = sqlx::query_as(
             "SELECT j.id, j.generation AS job_generation, f.data AS current_flow, s.flow_id,
+                    s.id AS schedule_id, s.child_flow_id, s.child_flow_revision, s.child_flow_updated_at,
                     s.owner_id, s.flow_revision, s.flow_updated_at, s.generation, s.enabled,
                     f.user_id AS current_owner, f.data->>'updated_at' AS current_revision,
                     f.updated_at AS current_updated_at
@@ -519,12 +669,40 @@ impl PgIntervalSchedules {
         let Some(job) = job else {
             return Ok(IntervalClaim::Idle);
         };
-        let literal = literal_value(&job.current_flow).filter(|_| job.runnable());
+        let is_subflow = job.schedule.child.child_flow_id.is_some();
+        let literal = if !job.runnable() {
+            None
+        } else if is_subflow {
+            match job
+                .schedule
+                .child
+                .authorize(
+                    &mut tx,
+                    &job.current_flow,
+                    &job.schedule.owner_id,
+                    &job.flow_id,
+                )
+                .await
+            {
+                Ok(literal) => literal,
+                Err(error) if lock_busy(&error) => {
+                    tx.rollback().await?;
+                    return Ok(IntervalClaim::Idle);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            literal_value(&job.current_flow).cloned()
+        };
         let Some(literal) = literal else {
-            sqlx::query(
-                "UPDATE workflow_interval_jobs SET state = 'interrupted', finished_at = clock_timestamp()
-                 WHERE id = $1",
-            ).bind(&job.id).execute(&mut *tx).await?;
+            if is_subflow && job.schedule.enabled && job.job_generation == job.schedule.generation {
+                invalidate_schedule(&mut tx, &job.schedule_id).await?;
+            } else {
+                sqlx::query(
+                    "UPDATE workflow_interval_jobs SET state = 'interrupted', finished_at = clock_timestamp()
+                     WHERE id = $1",
+                ).bind(&job.id).execute(&mut *tx).await?;
+            }
             tx.commit().await?;
             return Ok(IntervalClaim::Discarded { id: job.id });
         };
@@ -542,7 +720,7 @@ impl PgIntervalSchedules {
         Ok(IntervalClaim::Started(StartedIntervalJob {
             id: job.id,
             flow_id: job.flow_id,
-            literal: literal.clone(),
+            literal,
             claim_token,
         }))
     }
@@ -600,11 +778,65 @@ async fn interrupt_queued(tx: &mut sqlx::PgConnection, schedule: &str) -> Result
     Ok(())
 }
 
-fn eligible_literal(stored: &Value) -> bool {
-    literal_value(stored).is_some()
+async fn invalidate_schedule(
+    tx: &mut sqlx::PgConnection,
+    schedule: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE workflow_interval_schedules
+         SET enabled = FALSE, next_due_at = NULL, generation = generation + 1 WHERE id = $1",
+    )
+    .bind(schedule)
+    .execute(&mut *tx)
+    .await?;
+    interrupt_queued(tx, schedule).await
 }
 
-fn literal_value(stored: &Value) -> Option<&Value> {
+fn lock_busy(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .as_deref()
+        == Some("55P03")
+}
+
+async fn lock_leaf(
+    tx: &mut sqlx::PgConnection,
+    owner: &str,
+    child: &str,
+    revision: &str,
+) -> Result<Option<(Value, DateTime<Utc>)>, sqlx::Error> {
+    let row: Option<(Value, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT data, updated_at FROM flows
+         WHERE id = $1 AND user_id = $2 AND data->>'updated_at' = $3
+         FOR SHARE NOWAIT",
+    )
+    .bind(child)
+    .bind(owner)
+    .bind(revision)
+    .fetch_optional(tx)
+    .await?;
+    Ok(row.and_then(|(data, stamp)| {
+        if data["metadata"]["positions"]["accepts_subflow_calls"].as_bool() != Some(true) {
+            return None;
+        }
+        literal_value(&data)
+            .cloned()
+            .map(|literal| (literal, stamp))
+    }))
+}
+
+fn subflow_target(stored: &Value) -> Option<String> {
+    let data = standalone_node(stored)?;
+    let config = data["config"].as_object()?;
+    if config.len() != 1 || data["type"].as_str() != Some("subflow") {
+        return None;
+    }
+    let id: Uuid = config.get("workflow_id")?.as_str()?.parse().ok()?;
+    Some(id.to_string())
+}
+
+fn standalone_node(stored: &Value) -> Option<&Value> {
     fn empty_array(value: Option<&Value>) -> bool {
         value.is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
     }
@@ -628,10 +860,15 @@ fn literal_value(stored: &Value) -> Option<&Value> {
         return None;
     }
     let node = &nodes[0];
-    let data = &node["data"];
-    if !node["id"].as_str().is_some_and(|id| !id.trim().is_empty())
-        || data["type"].as_str() != Some("function")
-    {
+    if !node["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+        return None;
+    }
+    node.get("data")
+}
+
+fn literal_value(stored: &Value) -> Option<&Value> {
+    let data = standalone_node(stored)?;
+    if data["type"].as_str() != Some("function") {
         return None;
     }
     let Some(config) = data["config"].as_object() else {

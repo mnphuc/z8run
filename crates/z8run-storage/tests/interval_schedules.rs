@@ -78,12 +78,16 @@ async fn postgres_interval_planner_is_disabled_by_default_and_fences_occurrences
     // Re-running the migrator must not recreate or modify existing data.
     database.migrate().await.unwrap();
     let migration_versions: Vec<i32> = sqlx::query_scalar(
-        "SELECT version FROM schema_migrations WHERE version IN (9, 10, 11, 12) ORDER BY version",
+        "SELECT version FROM schema_migrations WHERE version IN (9, 10, 11, 12, 13, 14) ORDER BY version",
     )
     .fetch_all(database.pool())
     .await
     .unwrap();
-    assert_eq!(migration_versions, [9, 10, 11, 12], "retry, intervals and Google grants coexist");
+    assert_eq!(
+        migration_versions,
+        [9, 10, 11, 12, 13, 14],
+        "retry, intervals and Google grants coexist"
+    );
 
     let owner = create_user(&database, "schedule-owner").await;
     let stranger = create_user(&database, "schedule-stranger").await;
@@ -136,6 +140,29 @@ async fn postgres_interval_planner_is_disabled_by_default_and_fences_occurrences
         .await
         .unwrap()
         .unwrap();
+    // Simulate a populated V13 PostgreSQL schema, then apply V14 twice.
+    // A normal disabled schedule survives with no child pin or activation.
+    sqlx::query(
+        "ALTER TABLE workflow_interval_schedules
+         DROP CONSTRAINT workflow_interval_child_pin, DROP COLUMN child_flow_id,
+         DROP COLUMN child_flow_revision, DROP COLUMN child_flow_updated_at",
+    )
+    .execute(database.pool())
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM schema_migrations WHERE version = 14")
+        .execute(database.pool())
+        .await
+        .unwrap();
+    database.migrate().await.unwrap();
+    database.migrate().await.unwrap();
+    assert_eq!(
+        schedules
+            .get_owned(owner, disabled.id.parse().unwrap())
+            .await
+            .unwrap(),
+        Some(disabled.clone())
+    );
     let id: Uuid = disabled.id.parse().unwrap();
     assert!(!disabled.enabled && disabled.next_due_at.is_none());
     assert_eq!(schedules.tick_once().await.unwrap(), Tick::Idle);

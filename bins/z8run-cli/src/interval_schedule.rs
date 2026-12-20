@@ -30,6 +30,23 @@ pub(crate) enum Action {
         #[arg(long, value_parser = clap::value_parser!(i32).range(60..=86400))]
         seconds: i32,
     },
+    /// Configure an exact wrapper and its opted-in literal child, without enabling
+    CreateDisabledSubflow {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        flow: String,
+        /// Exact updated_at revision from the saved wrapper
+        #[arg(long)]
+        revision: DateTime<Utc>,
+        #[arg(long)]
+        child: String,
+        /// Exact updated_at revision from the saved, opted-in literal child
+        #[arg(long)]
+        child_revision: DateTime<Utc>,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(60..=86400))]
+        seconds: i32,
+    },
     /// Explicitly enable an interval
     Enable {
         #[arg(long)]
@@ -90,6 +107,27 @@ pub(crate) async fn run(db_url: Option<String>, action: Action) -> anyhow::Resul
                     seconds,
                 ).await?
                 .ok_or_else(|| anyhow!("schedule already exists, workflow was not found, or the exact revision is not an eligible literal"))?;
+            json!(created)
+        }
+        Action::CreateDisabledSubflow {
+            owner,
+            flow,
+            revision,
+            child,
+            child_revision,
+            seconds,
+        } => {
+            let created = schedules
+                .create_disabled_subflow(
+                    owner.parse().context("invalid owner ID")?,
+                    flow.parse().context("invalid wrapper workflow ID")?,
+                    revision,
+                    child.parse().context("invalid child workflow ID")?,
+                    child_revision,
+                    seconds,
+                )
+                .await?
+                .ok_or_else(|| anyhow!("schedule already exists or exact same-owner opted-in wrapper/child revisions are not eligible"))?;
             json!(created)
         }
         Action::Enable {

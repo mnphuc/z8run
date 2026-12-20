@@ -7,6 +7,8 @@ import { convertN8nExport } from "./convert-n8n.mjs";
 
 const fixture = new URL("./fixtures/n8n-webhook.json", import.meta.url);
 const editFieldsFixture = new URL("./fixtures/n8n-webhook-edit-fields.json", import.meta.url);
+const nestedProjectionFixture = new URL("./fixtures/n8n-webhook-nested-projection.json", import.meta.url);
+const nestedProjectionExample = () => JSON.parse(readFileSync(nestedProjectionFixture, "utf8"));
 const multiProjectionFixture = new URL("./fixtures/n8n-webhook-multi-projection.json", import.meta.url);
 const multiProjectionExample = () => JSON.parse(readFileSync(multiProjectionFixture, "utf8"));
 const projectionFixture = new URL("./fixtures/n8n-webhook-projection.json", import.meta.url);
@@ -154,11 +156,37 @@ test("rejects duplicates, extra syntax, and more than eight projection entries",
   ]) assert.throws(() => compile(invalid), /1–8 fixed body fields/);
 });
 
+test("converts nested optional body paths with flat output and explicit null fallbacks", () => {
+  const result = convertN8nExport(nestedProjectionExample());
+  assert.deepEqual(result.flow.canvas_nodes[1].data.config, {
+    mappings: [
+      { from: "body.customer.profile.name", to: "customerName", default: null },
+      { from: "body.customer.enabled", to: "enabled", default: null },
+      { from: "body.reference", to: "reference", default: null },
+    ],
+    passThrough: false,
+  });
+  assert.ok(!JSON.stringify(result).includes("$json"));
+});
+
+test("rejects deeper, indexed, computed, and inherited body paths at any depth", () => {
+  for (const path of [
+    "?.customer?.profile?.address?.city", "?.customer?.items?.[0]", '?.customer?.["name"]',
+    "?.customer?.[$json.key]", "?.customer?.constructor?.name", "?.customer?.__proto__",
+    "?.customer?.name?.length", "?.customer?.toString", "?.customer?.name?.trim()",
+    "?.customer?.profile.name",
+  ]) {
+    const workflow = nestedProjectionExample();
+    workflow.nodes[1].parameters.jsonOutput = '={{ ({ "value": $json.body' + path + ' ?? null }) }}';
+    assert.throws(() => convertN8nExport(workflow), /1–8 fixed body fields/);
+  }
+});
+
 test("refuses dynamic behavior beyond the fixed body-key grammar", () => {
   const cases = [
     '={{ ({ "result": $json.body?.value || null }) }}',
     '={{ ({ "result": $json.body?.value ?? (1+1) }) }}',
-    '={{ ({ "result": $json.body?.value?.nested ?? null }) }}',
+    '={{ ({ "result": $json.body?.value.nested ?? null }) }}',
     '={{ ({ "result": $json.body?.value ?? null, "extra": 1 }) }}',
     '={{ ({ "result": $json.body?.constructor ?? null }) }}',
     '={{ ({ "result": $json.body?.length ?? null }) }}',
@@ -241,7 +269,7 @@ test("rejects last-node behavior that would change the source webhook's JSON or 
 
 test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [lastNodeFixture, lastNodeExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [nestedProjectionFixture, nestedProjectionExample], [lastNodeFixture, lastNodeExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

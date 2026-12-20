@@ -41,12 +41,12 @@ const position = (node, fallback) => {
   return fallback;
 };
 
-// A grammar, not an expression evaluator. Each entry projects one own JSON
-// body key to a flat output key with an explicit null fallback.
+// A grammar, not an expression evaluator. Each entry projects one fixed JSON
+// body path to a flat output key with an explicit null fallback.
 const inheritedKeys = new Set([Object, Array, String, Number, Boolean]
   .flatMap((type) => Object.getOwnPropertyNames(type.prototype)));
 const fixedProjection = /^=\{\{\s*\(\s*\{([^{}]*)\}\s*\)\s*\}\}$/;
-const fixedField = /^\s*"([a-zA-Z_][a-zA-Z0-9_-]{0,63})"\s*:\s*\$json\.body\?\.([a-zA-Z_][a-zA-Z0-9_]{0,63})\s*\?\?\s*null\s*$/;
+const fixedField = /^\s*"([a-zA-Z_][a-zA-Z0-9_-]{0,63})"\s*:\s*\$json\.body\?\.([a-zA-Z_][a-zA-Z0-9_]{0,63}(?:\?\.[a-zA-Z_][a-zA-Z0-9_]{0,63}){0,2})\s*\?\?\s*null\s*$/;
 const jsReservedKeys = ["__proto__", "constructor", "prototype"];
 const maxProjectionFields = 8;
 
@@ -55,7 +55,7 @@ function convertFieldProjection(node) {
   const parsed = typeof p.jsonOutput === "string" && p.jsonOutput.length <= 2048
     ? fixedProjection.exec(p.jsonOutput) : null;
   const unsupported = () => fail(
-    "Edit Fields JSON mode supports only 1–8 fixed body fields with null fallbacks, unique output names, and no extra options.",
+    "Edit Fields JSON mode supports only 1–8 fixed body fields (up to three levels) with null fallbacks, unique output names, and no extra options.",
   );
   if (node.typeVersion !== 3.5 || !only(p, ["mode", "jsonOutput", "includeOtherFields", "options"])
       || !(p.includeOtherFields === undefined || p.includeOtherFields === false)
@@ -68,10 +68,11 @@ function convertFieldProjection(node) {
     const field = fixedField.exec(entry);
     if (!field) unsupported();
     const [, to, from] = field;
-    if (jsReservedKeys.includes(to) || jsReservedKeys.includes(from) || inheritedKeys.has(from)
-        || names.has(to)) unsupported();
+    const segments = from.split("?.");
+    if (jsReservedKeys.includes(to) || names.has(to)
+        || segments.some((segment) => jsReservedKeys.includes(segment) || inheritedKeys.has(segment))) unsupported();
     names.add(to);
-    return { from: "body." + from, to, default: null };
+    return { from: "body." + segments.join("."), to, default: null };
   });
   return { mappings, passThrough: false };
 }

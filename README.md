@@ -246,7 +246,10 @@ authentication-header masking are outside the supported subset:
   `={{ ({ "result": $json.body?.value ?? null }) }}`. The converter translates
   it to a data-only Mapper and never evaluates it. Missing values
   become JSON null; booleans, numbers, strings, arrays, and objects retain
-  their JSON types. Duplicate output keys, branches, and other expression
+  their JSON types. Use optional named segments for nested data, for example
+  `$json.body?.customer?.profile?.name ?? null` (up to three path segments).
+  Arrays can be returned as values, but indexing and computed keys are not
+  supported. Duplicate output keys, branches, and other expression
   shapes remain unsupported.
 - **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
   and **Response Data: First Entry JSON** (the default), also works without a
@@ -259,6 +262,7 @@ node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:

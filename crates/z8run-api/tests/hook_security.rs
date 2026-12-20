@@ -398,6 +398,17 @@ async fn check_pinned_retry_revision(app: &Router, state: &AppState, alice: &str
         "old executions cannot acquire a historical revision retrospectively"
     );
 
+    let history_path = format!("{path}/executions");
+    let (_, before_capture) = send(app, "GET", &history_path, Some(alice), None).await;
+    assert_eq!(
+        before_capture["previous_revision_retries"][failed["id"].as_str().unwrap()],
+        json!({"revision":null,"status":"not_retained"})
+    );
+    assert_eq!(
+        send(app, "GET", &history_path, Some(bob), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
     let (status, captured) = send(app, "POST", &start_path, Some(alice), None).await;
     assert_eq!(status, StatusCode::OK, "{captured}");
     assert_eq!(captured["retry_revision"], revision);
@@ -424,6 +435,13 @@ async fn check_pinned_retry_revision(app: &Router, state: &AppState, alice: &str
         .unwrap()
         .is_none());
     assert!(!failed.to_string().contains("graph"));
+    let failed_id = failed["id"].as_str().unwrap();
+    let (_, retained) = send(app, "GET", &history_path, Some(alice), None).await;
+    assert_eq!(
+        retained["previous_revision_retries"][failed_id],
+        json!({"revision":revision,"status":"ready"})
+    );
+    assert!(!retained.to_string().contains("Pinned manual workflow"));
     let retry = retry_path(&failed);
     assert_eq!(
         send(app, "POST", &retry, Some(bob), Some(previous_mode.clone()))
@@ -452,6 +470,11 @@ async fn check_pinned_retry_revision(app: &Router, state: &AppState, alice: &str
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{current}");
+    let (_, active) = send(app, "GET", &history_path, Some(alice), None).await;
+    assert_eq!(
+        active["previous_revision_retries"][failed_id]["status"],
+        "active_run"
+    );
     assert_eq!(
         send(
             app,

@@ -1,0 +1,194 @@
+use anyhow::{anyhow, bail, Context};
+use chrono::{DateTime, Utc};
+use clap::Subcommand;
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use z8run_core::{
+    engine::{EngineEvent, FlowEngine},
+    flow::Flow,
+    node::{Node, PortType},
+    nodes::function::FunctionNodeFactory,
+};
+use z8run_storage::{
+    interval_schedules::{
+        IntervalClaim, IntervalJobOutcome, PgIntervalSchedules, StartedIntervalJob,
+    },
+    postgres::PgStorage,
+};
+
+#[derive(Subcommand)]
+pub(crate) enum Action {
+    /// Configure an interval without enabling it
+    CreateDisabled {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        flow: String,
+        /// Exact updated_at revision from the saved workflow
+        #[arg(long)]
+        revision: DateTime<Utc>,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(60..=86400))]
+        seconds: i32,
+    },
+    /// Explicitly enable an interval
+    Enable {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        schedule: String,
+        #[arg(long)]
+        generation: i64,
+    },
+    /// Disable an interval and interrupt queued jobs; started work is not retried
+    Disable {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        schedule: String,
+        #[arg(long)]
+        generation: i64,
+    },
+    /// Show one owned schedule and its 20 newest jobs
+    Status {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        schedule: String,
+    },
+    /// Try to record one due receipt and queue only its inert job
+    Tick,
+    /// Run at most one queued inert job, without replaying any started job
+    RunOne,
+}
+
+pub(crate) async fn run(db_url: Option<String>, action: Action) -> anyhow::Result<()> {
+    let url = db_url.context("interval scheduling requires a PostgreSQL --db-url or Z8_DB_URL")?;
+    if !url.starts_with("postgres://") && !url.starts_with("postgresql://") {
+        bail!("interval scheduling requires PostgreSQL");
+    }
+    // Do not run schema migrations implicitly in an operator job command.
+    let db = PgStorage::new(&url).await?;
+    let schedules = PgIntervalSchedules::new(db.pool().clone());
+    let result = match action {
+        Action::CreateDisabled {
+            owner,
+            flow,
+            revision,
+            seconds,
+        } => {
+            let created = schedules
+                .create_disabled(
+                    owner.parse().context("invalid owner ID")?,
+                    flow.parse().context("invalid workflow ID")?,
+                    revision,
+                    seconds,
+                ).await?
+                .ok_or_else(|| anyhow!("schedule already exists, workflow was not found, or the exact revision is not an eligible literal"))?;
+            json!(created)
+        }
+        Action::Enable {
+            owner,
+            schedule,
+            generation,
+        } => set_enabled(&schedules, &owner, &schedule, generation, true).await?,
+        Action::Disable {
+            owner,
+            schedule,
+            generation,
+        } => set_enabled(&schedules, &owner, &schedule, generation, false).await?,
+        Action::Status { owner, schedule } => {
+            let owner = owner.parse().context("invalid owner ID")?;
+            let id = schedule.parse().context("invalid schedule ID")?;
+            let schedule = schedules
+                .get_owned(owner, id)
+                .await?
+                .context("schedule not found")?;
+            let jobs = schedules.jobs_owned(owner, id).await?;
+            json!({"schedule": schedule, "jobs": jobs})
+        }
+        Action::Tick => json!(schedules.enqueue_once().await?),
+        Action::RunOne => {
+            // Initialize the only executor this lane may use before claiming.
+            // No API state, provider, plugin, vault, or workflow config loader.
+            let engine = FlowEngine::new();
+            engine
+                .register_node_type(Arc::new(FunctionNodeFactory))
+                .await;
+            match schedules.start_one().await? {
+                IntervalClaim::Idle => json!({"state":"idle"}),
+                IntervalClaim::Discarded { id } => json!({"id":id,"state":"interrupted"}),
+                IntervalClaim::Started(job) => {
+                    let outcome = execute_literal(&engine, &job).await;
+                    if !schedules.finish_started(&job, outcome).await? {
+                        bail!(
+                            "scheduled job outcome could not be recorded; it will not be retried"
+                        );
+                    }
+                    json!({"id":job.id(),"state":outcome.as_str()})
+                }
+            }
+        }
+    };
+    println!("{result}");
+    Ok(())
+}
+
+async fn set_enabled(
+    schedules: &PgIntervalSchedules,
+    owner: &str,
+    schedule: &str,
+    generation: i64,
+    enabled: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let saved = schedules
+        .set_enabled(
+            owner.parse().context("invalid owner ID")?,
+            schedule.parse().context("invalid schedule ID")?,
+            generation,
+            enabled,
+        )
+        .await?
+        .context("schedule not changed; check ownership, generation, revision and enablement")?;
+    Ok(json!(saved))
+}
+
+async fn execute_literal(engine: &FlowEngine, job: &StartedIntervalJob) -> IntervalJobOutcome {
+    let (Ok(trace), Ok(flow_id)) = (job.id().parse(), job.flow_id().parse()) else {
+        return IntervalJobOutcome::Failed;
+    };
+    let mut flow = Flow::new("Scheduled literal");
+    flow.id = flow_id;
+    flow.add_node(
+        Node::new("Scheduled literal", "function")
+            .with_output("output", PortType::Any)
+            .with_config(json!({"outputValue":job.literal()})),
+    );
+
+    let mut events = engine.subscribe_events();
+    if engine.execute_job_if_idle(flow, trace).await.is_err() {
+        return IntervalJobOutcome::Failed;
+    }
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await {
+                Ok(EngineEvent::FlowCompleted { trace_id, .. }) if trace_id == trace => {
+                    return IntervalJobOutcome::Completed
+                }
+                Ok(EngineEvent::FlowError { trace_id, .. }) if trace_id == trace => {
+                    return IntervalJobOutcome::Failed
+                }
+                Ok(EngineEvent::FlowStopped { trace_id, .. }) if trace_id == trace => {
+                    return IntervalJobOutcome::Interrupted
+                }
+                Ok(_) => {}
+                Err(_) => return IntervalJobOutcome::Interrupted,
+            }
+        }
+    })
+    .await
+    .unwrap_or(IntervalJobOutcome::Interrupted);
+    if matches!(outcome, IntervalJobOutcome::Interrupted) {
+        engine.cancel_execution(trace).await;
+    }
+    outcome
+}

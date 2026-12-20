@@ -657,7 +657,7 @@ async fn start_flow(
             &mut exec_flow,
             claims.sub,
             state.google_connect.as_deref(),
-        )?;
+        ).await?;
     }
 
     info!(
@@ -1138,10 +1138,42 @@ async fn get_executions(
         .await
         .map_err(ApiError::from)?;
 
+    let retained: std::collections::HashMap<_, _> = state
+        .executions
+        .retry_revision_summaries(id, claims.sub)
+        .await?
+        .into_iter()
+        .map(|pin| (pin.trace_id, pin.revision))
+        .collect();
+    let deployed = !retained.is_empty() && state.storage.get_deployment(id).await?.is_some();
+    let active = !retained.is_empty() && state.engine.flow_status(id).await.is_some();
+    let previous_revision_retries: serde_json::Map<String, serde_json::Value> = history
+        .iter()
+        .map(|record| {
+            let revision = retained.get(&record.trace_id.to_string());
+            let status = if !retryable_failure(&record.status, record.no_trigger_payload) {
+                "not_retryable"
+            } else if revision.is_none() {
+                "not_retained"
+            } else if deployed {
+                "deployed"
+            } else if active {
+                "active_run"
+            } else {
+                "ready"
+            };
+            (record.id.to_string(), serde_json::json!({"revision":revision,"status":status}))
+        })
+        .collect();
     Ok(Json(serde_json::json!({
         "flow_id": id.to_string(),
         "executions": history,
+        "previous_revision_retries": previous_revision_retries,
     })))
+}
+
+fn retryable_failure(status: &str, no_trigger_payload: bool) -> bool {
+    status == "error" && no_trigger_payload
 }
 
 #[derive(serde::Deserialize)]
@@ -1173,7 +1205,7 @@ async fn retry_execution(
         .into_iter()
         .find(|record| record.id == execution_id)
         .ok_or_else(|| ApiError::not_found("Execution not found in recent history"))?;
-    if previous.status != "error" || !previous.no_trigger_payload {
+    if !retryable_failure(&previous.status, previous.no_trigger_payload) {
         return Err(ApiError::conflict(
             "Only failed, input-free executions recorded with retry support can be retried",
         ));

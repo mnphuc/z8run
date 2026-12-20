@@ -242,21 +242,24 @@ async fn calendar_grant_never_resolves_for_sheets_and_expires_without_refresh() 
         .exchange(pending, "calendar-token".into())
         .await
         .unwrap();
-    let id = connect.list(session.owner)[0].id;
+    let id = connect.list(session.owner).await.ok().unwrap()[0].id;
     assert_eq!(
         connect
             .bind_token(session.owner, id, Capability::CalendarOwnedEventsRead)
+            .await
             .as_deref(),
         Some(TOKEN)
     );
     assert!(connect
         .bind_token(session.owner, id, Capability::SheetsRead)
+        .await
         .is_none());
     connect.entries().grants.get_mut(&id).unwrap().expires = Instant::now();
     assert!(connect
         .bind_token(session.owner, id, Capability::CalendarOwnedEventsRead)
+        .await
         .is_none());
-    assert!(connect.list(session.owner).is_empty());
+    assert!(connect.list(session.owner).await.ok().unwrap().is_empty());
     assert_eq!(
         mock.0.lock().unwrap().len(),
         1,
@@ -563,4 +566,194 @@ async fn browser_consent_and_manual_scoped_execution_without_token_leaks() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(mock.0.lock().unwrap().len(), 3, "disconnect was local only");
+}
+
+#[tokio::test]
+async fn durable_consent_reopens_without_refresh_and_wrong_key_disables_new_authorization() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let storage = Arc::new(SqliteStorage::from_pool(pool.clone()));
+    storage.migrate().await.unwrap();
+    let mock = Arc::new(MockExchange::default());
+    let sheets = Arc::new(CapturingSheets::default());
+    let key = [0x42; 32];
+    assert_eq!(&*decode_storage_key(&STANDARD.encode(key)).unwrap(), &key);
+    assert!(decode_storage_key("not-a-valid-key").is_err());
+
+    let open = async |key: &[u8; 32]| {
+        let mut manager = mock_connect(mock.clone());
+        let slot = Box::new(OnceLock::new());
+        if let Ok(store) = GoogleGrantStore::sqlite(pool.clone(), key).await {
+            assert!(slot.set(store).is_ok());
+        }
+        manager.grant_mode = GrantMode::Durable(slot);
+        let mut state = AppState::new(
+            storage.clone(),
+            storage.clone(),
+            storage.clone(),
+            Arc::new(SqliteCredentialVault::new(pool.clone(), "fixture-vault")),
+            "fixture-durable-jwt".into(),
+            0,
+        );
+        state.google_connect = Some(Arc::new(manager));
+        state.engine.register_node_type(sheets.clone()).await;
+        crate::build_router(Arc::new(state))
+    };
+    let app = open(&key).await;
+    let cookie = session(&app, "durableowner").await;
+    let first = begin_flow(&app, &cookie).await;
+    let callback = format!("{CALLBACK_PATH}?state={}&code=fixture-good", first["state"]);
+    assert_eq!(
+        request(&app, "GET", &callback, Some(&cookie), None, None)
+            .await
+            .1[header::LOCATION],
+        "/vault?google_connect=connected"
+    );
+    let before = request(
+        &app,
+        "GET",
+        "/api/v1/google-connect",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await
+    .2;
+    assert_eq!(before["storage"], "durable");
+    let id = before["connections"][0]["id"].as_str().unwrap();
+    assert!(!before.to_string().contains(TOKEN) && !before.to_string().contains(REFRESH));
+    let disposable_pending = begin_flow(&app, &cookie).await;
+    drop(app);
+
+    let wrong_key = [0x43; 32];
+    let wrong = open(&wrong_key).await;
+    let wrong_list = request(
+        &wrong,
+        "GET",
+        "/api/v1/google-connect",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await
+    .2;
+    assert_eq!(wrong_list["enabled"], false);
+    assert_eq!(
+        request(
+            &wrong,
+            "POST",
+            "/api/v1/google-connect/start",
+            Some(&cookie),
+            Some(APP_ORIGIN),
+            Some(json!({"capability":"sheets_read"}))
+        )
+        .await
+        .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    drop(wrong);
+
+    let reopened = open(&key).await;
+    let pending_query = format!(
+        "{CALLBACK_PATH}?state={}&code=fixture-good",
+        disposable_pending["state"]
+    );
+    assert_eq!(
+        request(&reopened, "GET", &pending_query, Some(&cookie), None, None)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let list = request(
+        &reopened,
+        "GET",
+        "/api/v1/google-connect",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await
+    .2;
+    assert_eq!(list, before);
+    assert_eq!(mock.0.lock().unwrap().len(), 1);
+
+    let (status, _, created) = request(
+        &reopened,
+        "POST",
+        "/api/v1/flows",
+        Some(&cookie),
+        None,
+        Some(json!({"name":"use durable grant"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let flow = format!("/api/v1/flows/{}", created["id"].as_str().unwrap());
+    let save = json!({"canvas_nodes":[{"id":"sheets","data":{"type":"google-sheets",
+        "config":{"spreadsheetId":"fixture_sheet","range":"A1","connectionId":id,"token":""}}}],"canvas_edges":[]});
+    assert_eq!(
+        request(&reopened, "PUT", &flow, Some(&cookie), None, Some(save))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            &reopened,
+            "POST",
+            &format!("{flow}/start"),
+            Some(&cookie),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if !sheets.0.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(sheets.0.lock().unwrap()[0]["token"], TOKEN);
+    assert_eq!(
+        mock.0.lock().unwrap().len(),
+        1,
+        "Start did not exchange or refresh a grant"
+    );
+
+    let next = begin_flow(&reopened, &cookie).await;
+    let next_callback = format!("{CALLBACK_PATH}?state={}&code=fixture-good", next["state"]);
+    assert_eq!(
+        request(&reopened, "GET", &next_callback, Some(&cookie), None, None)
+            .await
+            .1[header::LOCATION],
+        "/vault?google_connect=connected"
+    );
+    let later = request(
+        &reopened,
+        "GET",
+        "/api/v1/google-connect",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await
+    .2;
+    let ids: Vec<_> = later["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| grant["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&id));
+    assert_ne!(ids[0], ids[1]);
 }

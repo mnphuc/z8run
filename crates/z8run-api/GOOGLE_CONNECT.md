@@ -37,17 +37,43 @@ request, not what Google authorizes.
    paste it into the matching node's **Connection Id** field, and leave its
    separate **Token** field blank. Use an interactive **Start**.
 
-The transient connections are held only in that API process's memory. They
-expire when Google says they expire, after at most one hour, or when the process
-restarts. This pilot does not support multi-instance routing, public hooks,
-timers, schedules, queued jobs, error workflows or retries with Google Connect.
-It does not request, retain or refresh an offline token. Existing Vault-token
-flows keep their prior behavior. The editable canvas/export stores only the
-connection ID, which cannot resolve from another z8run account and cannot be
-retrieved with the Vault API. Reconnecting creates a distinct ID rather than
-silently switching the account or replacing an older connection. Removing a
-connection blocks future Starts but does not cancel already running work or
-revoke the application's authorization at Google.
+## Optional encrypted online-grant storage
+
+The default remains volatile, with no grant surviving a restart. To opt into
+durable short-lived access grants, set `Z8_GOOGLE_CONNECT_PERSIST=1` and
+`Z8_GOOGLE_CONNECT_STORAGE_KEY` to an independently generated standard-base64
+encoding of exactly 32 cryptographically random bytes. Use a deployment secret
+manager, never a handwritten password, the JWT key, the OAuth client secret, or
+the generic Vault key. For example, generate a key once using
+`openssl rand -base64 32` in your provisioning system and deliver it directly
+to the secret manager without writing it to logs or the repo.
+
+SQLite and PostgreSQL schema V12 store these grants in dedicated tables that
+are inaccessible through Credential Vault. AES-256-GCM authenticates the opaque
+connection ID, owner, capability and expiry as well as encrypting the access
+token. Changing those metadata fields or swapping ciphertext causes
+authentication to fail. The key marker must authenticate at startup; a missing,
+malformed or wrong key disables Google Connect rather than falling back to
+memory. Ordinary workflows and existing Vault references are unaffected.
+
+Durability preserves only unexpired online access tokens after an API restart.
+It does not extend their lifetime or migrate active memory-only connections.
+Keep application and database clocks synchronized. The cap is one hour and
+never later than the provider lifetime; expired grants are refused and pruned.
+No refresh token is stored, used or transferred to a newly authorized account.
+A new authorization creates a distinct connection ID. There is no automatic
+key rotation. If rotation is required, stop all API processes, clear only the
+dedicated Google grant and key-marker tables in a controlled maintenance, set
+a fresh key, and ask holders to authorize again. Do not clear the generic Vault.
+
+The consent attempt itself remains volatile and browser-session bound; finish it
+on the process that started it. This pilot does not support multi-instance
+routing, public hooks, timers, schedules, queued jobs, error workflows, retries
+with a Google Connect grant, or any other unattended execution. The editable
+canvas/export contains only the opaque connection ID. It cannot resolve from
+another z8run account and is not a Vault key. Removing a connection blocks
+future Starts but does not cancel already-running work or revoke authorization
+at Google.
 
 See [Google's OAuth web-server guide](https://developers.google.com/identity/protocols/oauth2/web-server),
 [Sheets scopes](https://developers.google.com/workspace/sheets/api/scopes) and

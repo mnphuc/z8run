@@ -89,6 +89,7 @@ export const StartFlowResponseSchema = z.looseObject({
   flow_id: z.string(),
   trace_id: z.string().optional(),
   status: z.string(),
+  retry_revision: z.iso.datetime({ offset: true }).optional(),
   node_map: z.record(z.string(), z.string()),
   routes: z
     .array(z.object({ method: z.string(), path: z.string() }))

@@ -1,24 +1,39 @@
-# PostgreSQL interval schedule groundwork
+# PostgreSQL interval jobs (explicit operator CLI)
 
-This module stores interval configuration and records due **planning receipts**.
-It does not run workflows, dispatch jobs, register webhooks, send reminders, or
-change what the editor's Start action does. Nothing polls it by default.
+This lane accepts only one saved, standalone literal Function node without
+a handler, environment overrides, or Vault references. It is separate from
+the manual job queue. It is not general workflow scheduling: ordinary
+`serve` and Start never create, enable, poll, or run interval jobs. There is
+no built-in recurring supervisor, cron syntax, editor control, or scheduled
+subflow support.
 
-A trusted integration may call `PgIntervalSchedules::create_disabled` with the
-authenticated owner's ID and the exact saved flow revision. Only a standalone
-literal Function node is accepted in this initial slice. Intervals range from
-60 seconds to one day. Enable explicitly with the current generation using
-`set_enabled`; the first due time is one full interval later. Disable using
-the same compare-and-set call. To replace the pinned revision, remove the old
-schedule and create and enable a new one.
+An operator with access to migrated PostgreSQL may use `Z8_DB_URL` (or
+`interval-schedule --db-url`). Do not run these commands against a live database
+unless you intend to manage its schedules. Run normal database migrations
+before using the commands; this CLI does not migrate implicitly.
 
-Each explicit `tick_once` uses PostgreSQL time and row locks. At most one receipt
-per schedule generation and due time is recorded, in the same transaction as
-the advance to the next slot. After downtime it records one overdue slot, not
-a backlog. Changed ownership or a different saved revision invalidates the
-schedule without recording a receipt; deleting a flow removes its schedules.
-Removing a schedule deletes its planning receipts. Successful receipt creation
-does not imply workflow activation, delivery, or even execution eligibility
-later. A future dispatcher must revalidate ownership, enablement, generation,
-and revision before starting work. There is no cron syntax, UI, SQLite schedule
-support, or production polling loop in this slice.
+1. `z8run interval-schedule create-disabled --owner OWNER --flow FLOW --revision SAVED_UPDATED_AT --seconds 60`
+   creates a disabled schedule pinned to the exact revision. Intervals supported
+   are 60 seconds through one day.
+2. `z8run interval-schedule enable --owner OWNER --schedule ID --generation 1`
+   explicitly enables the new schedule and sets the first due time one interval
+   later. To revoke it, use `disable` with the current generation.
+3. `z8run interval-schedule tick` polls once. It atomically advances one due
+   cursor, inserts one receipt, and queues its job if the lane has no unfinished
+   job. It does not execute the workflow. After downtime it handles one overdue
+   interval without backfilling a burst.
+4. `z8run interval-schedule run-one` explicitly starts at most one queued job.
+   Ownership, enablement, generation, revision, and the literal shape are
+   checked under database locks immediately before the run authorization.
+   Revocation that takes effect before claim prevents execution; it does not
+   interrupt a job already authorized to start. The runner executes only the
+   pinned literal and never loads Vault, plugins, saved inputs, or a provider.
+5. `z8run interval-schedule status --owner OWNER --schedule ID` shows the
+   current generation and latest 20 job states without literal data. This
+   lightweight lane does not write ordinary editor execution history.
+
+A crash after start leaves the job visible as `started`, blocking the lane
+rather than risking a replay. There is no automatic recovery or reset; inspect
+an unknown outcome before considering a new schedule. An old receipt without a
+job does not backfill. Workflow deletion cascades to this lane. A changed saved
+revision or different owner invalidates pending work. This is PostgreSQL only.

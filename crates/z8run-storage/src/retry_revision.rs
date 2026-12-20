@@ -11,10 +11,17 @@ pub struct RetryRevision {
     pub graph: String,
 }
 
+/// Minimal metadata for the owning user's run history.
+#[derive(sqlx::FromRow)]
+pub struct RetryRevisionSummary {
+    pub trace_id: String,
+    pub revision: String,
+}
+
 pub const MAX_GRAPH_BYTES: usize = 64 * 1024;
 
 macro_rules! backend {
-    ($remember:ident, $load:ident, $forget:ident, $pool:ty,
+    ($remember:ident, $load:ident, $forget:ident, $list:ident, $pool:ty,
      $one:literal, $two:literal, $three:literal, $four:literal, $five:literal, $lock:literal) => {
         pub(crate) async fn $remember(
             pool: &$pool,
@@ -92,6 +99,22 @@ macro_rules! backend {
             .await?)
         }
 
+        pub(crate) async fn $list(
+            pool: &$pool,
+            flow: Uuid,
+            owner: Uuid,
+        ) -> Result<Vec<RetryRevisionSummary>, StorageError> {
+            Ok(sqlx::query_as(concat!(
+                "SELECT r.trace_id, r.revision FROM retry_revisions r JOIN flows f ON f.id = r.flow_id",
+                " WHERE r.flow_id = ", $one, " AND r.owner_id = ", $two,
+                " AND f.user_id = ", $two, " ORDER BY r.trace_id DESC LIMIT 10"
+            ))
+            .bind(flow.to_string())
+            .bind(owner.to_string())
+            .fetch_all(pool)
+            .await?)
+        }
+
         pub(crate) async fn $forget(
             pool: &$pool,
             flow: Uuid,
@@ -116,6 +139,7 @@ backend!(
     remember_sqlite,
     load_sqlite,
     forget_sqlite,
+    list_sqlite,
     SqlitePool,
     "?1",
     "?2",
@@ -128,6 +152,7 @@ backend!(
     remember_pg,
     load_pg,
     forget_pg,
+    list_pg,
     PgPool,
     "$1",
     "$2",

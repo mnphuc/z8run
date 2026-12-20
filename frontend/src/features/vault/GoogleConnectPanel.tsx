@@ -1,6 +1,7 @@
 import {
   type GoogleCapability,
   type GoogleConnection,
+  type GoogleConnectionStorage,
   googleConnectApi,
   googleConsentUrl,
 } from "@/api/googleConnect";
@@ -21,6 +22,7 @@ const statuses: Record<string, string> = {
 
 export function GoogleConnectPanel() {
   const [enabled, setEnabled] = useState(false);
+  const [storage, setStorage] = useState<GoogleConnectionStorage>("volatile");
   const [connections, setConnections] = useState<GoogleConnection[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -41,6 +43,7 @@ export function GoogleConnectPanel() {
       .then((result) => {
         if (active) {
           setEnabled(result.enabled);
+          setStorage(result.storage ?? "volatile");
           setConnections(result.connections);
         }
       })
@@ -88,8 +91,10 @@ export function GoogleConnectPanel() {
     >
       <h3 className="font-semibold text-slate-100">Google Connect</h3>
       <p className="text-sm text-slate-400">
-        These read-only connections expire within one hour or when the server
-        restarts. Use a connection ID in a matching node for a manual Start.
+        {storage === "durable"
+          ? "Read-only connections are encrypted at rest and can survive a restart until they expire (up to one hour)."
+          : "Read-only connections expire within one hour or when the server restarts."}{" "}
+        Use a connection ID in a matching node for a manual Start.
       </p>
       <div className="flex flex-wrap gap-2">
         {(Object.keys(labels) as GoogleCapability[]).map((capability) => (

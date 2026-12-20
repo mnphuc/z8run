@@ -25,7 +25,11 @@ This starts a new run from the beginning on the old graph, even if the editable
 canvas changed. It does not restore the editor or resume a partially executed
 run. It uses the normal active-run guard, and only a recent failed, input-free
 execution with a retained revision is eligible. It never starts automatically.
-There is no separate editor control for this opt-in.
+In the editor, choose **Keep revision for next run** and **Start with pinned
+revision**. This option resets when the start is submitted. Open **Run
+history**, find an available failed revision, and use **Retry previous
+revision**. The history shows only revision timestamps and availability,
+not captured graph data.
 
 Pinned runs are limited to local Function (pass, a numeric/boolean/null
 literal, or a short list of those values), JSON, at most one bounded Batch,

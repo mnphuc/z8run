@@ -78,12 +78,12 @@ async fn postgres_interval_planner_is_disabled_by_default_and_fences_occurrences
     // Re-running the migrator must not recreate or modify existing data.
     database.migrate().await.unwrap();
     let migration_versions: Vec<i32> = sqlx::query_scalar(
-        "SELECT version FROM schema_migrations WHERE version IN (9, 10) ORDER BY version",
+        "SELECT version FROM schema_migrations WHERE version IN (9, 10, 11, 12) ORDER BY version",
     )
     .fetch_all(database.pool())
     .await
     .unwrap();
-    assert_eq!(migration_versions, [9, 10], "retry and intervals coexist");
+    assert_eq!(migration_versions, [9, 10, 11, 12], "retry, intervals and Google grants coexist");
 
     let owner = create_user(&database, "schedule-owner").await;
     let stranger = create_user(&database, "schedule-stranger").await;

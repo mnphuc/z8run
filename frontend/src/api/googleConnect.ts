@@ -1,5 +1,7 @@
 import { api } from "./client";
 
+export type GoogleConnectionStorage = "volatile" | "durable";
+
 export type GoogleCapability = "sheets_read" | "calendar_owned_events_read";
 
 export interface GoogleConnection {
@@ -10,9 +12,11 @@ export interface GoogleConnection {
 
 export const googleConnectApi = {
   list: () =>
-    api
-      .get("google-connect", { retry: 0 })
-      .json<{ enabled: boolean; connections: GoogleConnection[] }>(),
+    api.get("google-connect", { retry: 0 }).json<{
+      enabled: boolean;
+      storage?: GoogleConnectionStorage;
+      connections: GoogleConnection[];
+    }>(),
   begin: (capability: GoogleCapability) =>
     api
       .post("google-connect/start", { json: { capability }, retry: 0 })

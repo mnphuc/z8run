@@ -48,6 +48,13 @@ impl SqliteStorage {
 
 #[async_trait::async_trait]
 impl FlowRepository for SqliteStorage {
+    async fn open_google_grants(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<crate::google_grants::GoogleGrantStore, StorageError> {
+        crate::google_grants::GoogleGrantStore::sqlite(self.pool.clone(), key).await
+    }
+
     async fn save_flow(&self, flow: &Flow) -> Result<(), StorageError> {
         let id = flow.id.to_string();
         let data =
@@ -437,6 +444,14 @@ impl ExecutionRepository for SqliteStorage {
         trace: Uuid,
     ) -> Result<Option<crate::retry_revision::RetryRevision>, StorageError> {
         crate::retry_revision::load_sqlite(&self.pool, flow, owner, trace).await
+    }
+
+    async fn retry_revision_summaries(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+    ) -> Result<Vec<crate::retry_revision::RetryRevisionSummary>, StorageError> {
+        crate::retry_revision::list_sqlite(&self.pool, flow, owner).await
     }
 
     async fn forget_retry_revision(

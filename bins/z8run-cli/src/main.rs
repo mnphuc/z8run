@@ -5,6 +5,7 @@
 
 mod desktop;
 mod init;
+mod interval_schedule;
 mod secrets;
 
 use clap::{Parser, Subcommand};
@@ -71,6 +72,15 @@ enum Commands {
         /// Database URL
         #[arg(long, env = "Z8_DB_URL")]
         db_url: Option<String>,
+    },
+
+    /// Opt-in PostgreSQL interval planning and one-shot inert execution
+    IntervalSchedule {
+        /// Database URL for migrated PostgreSQL storage
+        #[arg(long, env = "Z8_DB_URL", hide_env_values = true)]
+        db_url: Option<String>,
+        #[command(subcommand)]
+        action: interval_schedule::Action,
     },
 
     /// Plugin management
@@ -174,6 +184,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Commands::Migrate { db_url }) => {
             cmd_migrate(db_url, &data_dir).await?;
+        }
+        Some(Commands::IntervalSchedule { db_url, action }) => {
+            interval_schedule::run(db_url, action).await?;
         }
         Some(Commands::Plugin { action }) => {
             cmd_plugin(action, &data_dir).await?;

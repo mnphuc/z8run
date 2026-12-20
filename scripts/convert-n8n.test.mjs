@@ -83,6 +83,32 @@ test("rejects Edit Fields semantics that cannot be preserved", () => {
   }
 });
 
+test("accepts Webhook 2.2 and 2.3 only in the unchanged fixed unauthenticated slices", () => {
+  for (const version of [2.2, 2.3]) {
+    for (const sample of [example, editFieldsExample]) {
+      const w = sample();
+      w.nodes[0].typeVersion = version;
+      const current = convertN8nExport(w);
+      w.nodes[0].typeVersion = 2.1;
+      assert.deepEqual(current, convertN8nExport(w));
+    }
+  }
+
+  const cases = [
+    [(p) => { p.authentication = "n8nOAuth2"; }, /no auth/],
+    [(p) => { p.authentication = "headerAuth"; }, /no auth/],
+    [(p) => { p.options.oauthClient = "browser"; }, /no auth or extra options/],
+    [(p) => { p.options.onlyRunIf = "={{ true }}"; }, /no auth or extra options/],
+    [(p) => { p.responseMode = "streaming"; }, /Respond to Webhook mode/],
+    [(p) => { p.multipleMethods = true; p.httpMethod = ["GET", "POST"]; }, /literal path/],
+  ];
+  for (const [mutate, error] of cases) {
+    const workflow = editFieldsExample();
+    mutate(workflow.nodes[0].parameters);
+    assert.throws(() => convertN8nExport(workflow), error);
+  }
+});
+
 test("CLI emits exactly the import document for either slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
   for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample]]) {

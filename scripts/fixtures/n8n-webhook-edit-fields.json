@@ -4,7 +4,7 @@
     {
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
-      "typeVersion": 2.1,
+      "typeVersion": 2.3,
       "position": [
         0,
         0
@@ -19,7 +19,7 @@
     {
       "name": "Edit Fields",
       "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
+      "typeVersion": 3.5,
       "position": [
         220,
         0
@@ -53,7 +53,7 @@
     {
       "name": "Respond to Webhook",
       "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.4,
+      "typeVersion": 1.5,
       "position": [
         460,
         0

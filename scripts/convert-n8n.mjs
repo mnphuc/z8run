@@ -111,7 +111,8 @@ export function convertN8nExport(workflow) {
   const set = workflow.nodes.find((n) => n.type === type("set"));
   if (!hook || !reply || Boolean(set) !== (workflow.nodes.length === 3)
       || new Set(workflow.nodes.map((node) => node.name)).size !== workflow.nodes.length
-      || ![2, 2.1].includes(hook.typeVersion)
+      // Versions 2.2/2.3 changed authenticated behavior, excluded below.
+      || ![2, 2.1, 2.2, 2.3].includes(hook.typeVersion)
       || ![1, 1.1, 1.2, 1.3, 1.4, 1.5].includes(reply.typeVersion)) {
     fail("Unsupported webhook or response node type/version.");
   }

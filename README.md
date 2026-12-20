@@ -229,7 +229,10 @@ workflow validator.
 
 #### Convert a static JSON webhook
 
-The converter accepts two linear, unauthenticated webhook paths:
+The converter accepts two linear, unauthenticated webhook paths using
+[Webhook](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook)
+versions 2, 2.1, 2.2, or 2.3. Version 2.2 OAuth redirects and 2.3
+authentication-header masking are outside the supported subset:
 
 - Webhook → Respond to Webhook with a literal JSON object.
 - Webhook → [Edit Fields (Set)](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.set)

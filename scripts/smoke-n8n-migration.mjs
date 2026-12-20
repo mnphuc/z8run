@@ -45,10 +45,15 @@ try {
   const cookie = registered.headers.getSetCookie().find((value) => value.startsWith("z8_session="))?.split(";")[0];
   assert.ok(cookie, "Registration did not return a session cookie");
 
+  const projectionCases = [false, 0, "0", "", null, "false", { nested: [false, 2] }, [0, false], "{{ 1 + 1 }}"]
+    .map((value) => ({ input: { value, ignored: true }, body: { result: value } }));
+  projectionCases.push({ input: { ignored: true }, body: { result: null } });
   const checks = [
     { file: "n8n-webhook.json", path: "migration-check", httpStatus: 201, body: { ok: true } },
     { file: "n8n-webhook-edit-fields.json", path: "migration-edit-fields", httpStatus: 202,
       body: { service: "migration", count: 3, active: false } },
+    { file: "n8n-webhook-projection.json", path: "migration-project-field", httpStatus: 202,
+      cases: projectionCases },
   ];
   for (const check of checks) {
     const fixture = JSON.parse(await readFile(new URL(`./fixtures/${check.file}`, import.meta.url), "utf8"));
@@ -62,9 +67,12 @@ try {
     assert.ok(!before.ok, "Import alone must not expose a webhook");
     const started = await post(`/api/v1/flows/${id}/start`, {}, cookie);
     assert.ok(started.ok, `Start returned ${started.status} for ${check.file}`);
-    const response = await post(hookPath, { sample: true, service: "not-retained" });
-    assert.equal(response.status, check.httpStatus);
-    assert.deepEqual(await response.json(), check.body);
+    const cases = check.cases ?? [{ input: { sample: true, service: "not-retained" }, body: check.body }];
+    for (const item of cases) {
+      const response = await post(hookPath, item.input);
+      assert.equal(response.status, check.httpStatus);
+      assert.deepEqual(await response.json(), item.body);
+    }
     console.log(`Converted, imported, started, and exercised ${check.file} in a disposable z8run server.`);
   }
 } finally {

@@ -229,7 +229,7 @@ workflow validator.
 
 #### Convert a static JSON webhook
 
-The converter accepts two linear, unauthenticated webhook paths using
+The converter accepts linear, unauthenticated webhook paths using
 [Webhook](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook)
 versions 2, 2.1, 2.2, or 2.3. Version 2.2 OAuth redirects and 2.3
 authentication-header masking are outside the supported subset:
@@ -239,11 +239,18 @@ authentication-header masking are outside the supported subset:
   (3.3–3.5) → Respond to Webhook with **First Incoming Item**. Edit Fields
   supports fixed scalar assignments to unique, simple top-level names.
   It replaces the input; expressions, preserved input fields, type coercion,
-  JSON mode, custom options, and branches are rejected, not silently dropped.
+  custom options, and branches are rejected, not silently dropped.
+- A POST webhook → Edit Fields 3.5 **JSON** mode → **First Incoming Item**
+  can map one literal input field to a flat key. The only supported expression
+  shape is `={{ ({ "result": $json.body?.value ?? null }) }}`. The converter
+  translates it to a data-only Mapper, never evaluates it. Missing values
+  become JSON null; booleans, numbers, strings, arrays, and objects retain
+  their JSON types. Other expressions and mappings remain unsupported.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

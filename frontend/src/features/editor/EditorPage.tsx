@@ -11,17 +11,20 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from "@xyflow/react";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { FlowCanvas } from "./canvas/FlowCanvas";
 import { ConfigPanel } from "./panels/ConfigPanel";
 import { DraftDialog } from "./panels/DraftDialog";
 import { ExecutionLog } from "./panels/ExecutionLog";
+import { PinNextRun, RetryHistoryDialog } from "./panels/RetryHistoryDialog";
 import { NodePalette } from "./toolbar/NodePalette";
 
 /** Inner component that has access to ReactFlow context for Ctrl+S */
 function EditorInner() {
   const { id } = useParams<{ id: string }>();
+  const [pinFor, setPinFor] = useState<string>();
+  const captureRetryRevision = id !== undefined && pinFor === id;
   const setFlow = useFlowStore((s) => s.setFlow);
   const setLoadError = useFlowStore((s) => s.setLoadError);
   const saveFlow = useFlowStore((s) => s.saveFlow);
@@ -100,9 +103,20 @@ function EditorInner() {
 
   return (
     <div className="h-screen flex flex-col">
-      <Header />
+      <Header
+        key={id}
+        editorFlowId={id}
+        captureRetryRevision={captureRetryRevision}
+        onConsumePin={() => setPinFor(undefined)}
+      />
       {id && (
-        <div className="flex justify-end border-b px-3 py-1">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-b px-3 py-1">
+          <PinNextRun
+            flowId={id}
+            checked={captureRetryRevision}
+            onChange={(checked) => setPinFor(checked ? id : undefined)}
+          />
+          <RetryHistoryDialog key={`history-${id}`} flowId={id} />
           <DraftDialog key={id} flowId={id} />
         </div>
       )}

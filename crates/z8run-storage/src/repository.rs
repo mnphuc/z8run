@@ -170,6 +170,13 @@ pub trait ExecutionRepository: Send + Sync {
         trace: Uuid,
     ) -> Result<Option<crate::retry_revision::RetryRevision>, StorageError>;
 
+    /// List a flow owner's retained trace IDs and revision timestamps, without loading graphs.
+    async fn retry_revision_summaries(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+    ) -> Result<Vec<crate::retry_revision::RetryRevisionSummary>, StorageError>;
+
     /// Discard a staged snapshot when the engine rejects the start.
     async fn forget_retry_revision(
         &self,

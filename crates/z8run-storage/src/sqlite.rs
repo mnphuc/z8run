@@ -439,6 +439,14 @@ impl ExecutionRepository for SqliteStorage {
         crate::retry_revision::load_sqlite(&self.pool, flow, owner, trace).await
     }
 
+    async fn retry_revision_summaries(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+    ) -> Result<Vec<crate::retry_revision::RetryRevisionSummary>, StorageError> {
+        crate::retry_revision::list_sqlite(&self.pool, flow, owner).await
+    }
+
     async fn forget_retry_revision(
         &self,
         flow: Uuid,

@@ -33,8 +33,16 @@ export const flowsApi = {
 
   delete: (id: string) => api.delete(`flows/${id}`).json<{ deleted: string }>(),
 
-  start: (id: string) =>
-    api.post(`flows/${id}/start`).json<unknown>().then(assertStartResponse),
+  start: (id: string, captureRetryRevision = false) =>
+    api
+      .post(`flows/${id}/start`, {
+        ...(captureRetryRevision
+          ? { searchParams: { capture_retry_revision: "true" } }
+          : {}),
+        retry: 0,
+      })
+      .json<unknown>()
+      .then(assertStartResponse),
 
   stop: (id: string) =>
     api.post(`flows/${id}/stop`).json<{ flow_id: string; status: string }>(),

@@ -1,5 +1,7 @@
 import { flowsApi } from "@/api/flows";
+import { canPinRevision } from "@/features/editor/panels/retryReadiness";
 import { useEngineStore } from "@/hooks/useEngineSocket";
+import { extractErrorMessage } from "@/lib/extractError";
 import { useFlowStore } from "@/stores/flowStore";
 import { useReactFlow } from "@xyflow/react";
 import {
@@ -14,7 +16,15 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-export function Header() {
+export function Header({
+  captureRetryRevision = false,
+  editorFlowId,
+  onConsumePin,
+}: {
+  captureRetryRevision?: boolean;
+  editorFlowId?: string;
+  onConsumePin?: () => void;
+}) {
   const flowName = useFlowStore((s) => s.flowName);
   const flowId = useFlowStore((s) => s.flowId);
   const saving = useFlowStore((s) => s.saving);
@@ -29,9 +39,14 @@ export function Header() {
   // A deployed hook flow is idle between requests, so it must be stoppable
   // even when nothing is executing right now.
   const canStop = running || deployed;
+  const currentCanvas = !!flowId && (!editorFlowId || editorFlowId === flowId);
   const wsConnected = useEngineStore((s) => s.connected);
   const reactFlow = useReactFlow();
 
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
+  const [startNotice, setStartNotice] = useState("");
+  const startLock = useRef(false);
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState(flowName);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -175,19 +190,62 @@ export function Header() {
           )}
           <span>{saving ? "Saving..." : dirty ? "Save" : "Saved"}</span>
         </button>
+        {startError && (
+          <span
+            role="alert"
+            title={startError}
+            className="max-w-xs truncate text-xs text-amber-300"
+          >
+            {startError}
+          </span>
+        )}
+        {startNotice && (
+          <output className="text-xs text-green-300">{startNotice}</output>
+        )}
         <button
           type="button"
-          disabled={running || !flowId}
+          disabled={running || starting || !currentCanvas}
           onClick={async () => {
-            if (!flowId) return;
-            // Auto-save before deploy
-            if (dirty) {
-              await saveFlow(reactFlow.getViewport());
-            }
+            if (!flowId || !currentCanvas || startLock.current) return;
+            startLock.current = true;
+            setStarting(true);
+            setStartError("");
+            setStartNotice("");
             try {
+              if (dirty) await saveFlow(reactFlow.getViewport());
+              const state = useFlowStore.getState();
+              if (state.flowId !== flowId) return;
+              if (captureRetryRevision) {
+                if (state.dirty || state.saving || state.saveError) {
+                  throw new Error(
+                    "Save this workflow before starting with revision capture.",
+                  );
+                }
+                if (
+                  !canPinRevision(
+                    state.nodes.map((node) => node.data.type),
+                    state.deployed,
+                  )
+                ) {
+                  throw new Error(
+                    "This canvas cannot pin a retry revision. Turn off capture to use normal Deploy.",
+                  );
+                }
+                onConsumePin?.();
+              }
               // Clear old mapping so new events get queued until fresh map arrives
               useEngineStore.getState().setNodeMap({});
-              const res = await flowsApi.start(flowId);
+              const res = await flowsApi.start(flowId, captureRetryRevision);
+              if (useFlowStore.getState().flowId !== flowId) return;
+              if (captureRetryRevision) {
+                if (!res.retry_revision) {
+                  setStartError(
+                    "The start was returned without a captured revision. Check run history.",
+                  );
+                } else {
+                  setStartNotice("Revision captured. See run history.");
+                }
+              }
               // Hook flows stay live after deploy; run-once flows don't.
               setDeployed(res.status === "deployed");
               if (res.node_map) {
@@ -213,7 +271,15 @@ export function Header() {
                 } as never);
               }
             } catch (err) {
-              console.error("Deploy failed:", err);
+              setStartError(
+                await extractErrorMessage(
+                  err,
+                  "Could not confirm the workflow start. Check run history.",
+                ),
+              );
+            } finally {
+              startLock.current = false;
+              setStarting(false);
             }
           }}
           className={`flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md transition-colors ${
@@ -227,7 +293,13 @@ export function Header() {
           ) : (
             <Play size={14} />
           )}
-          <span>{running ? "Running..." : "Deploy"}</span>
+          <span>
+            {running || starting
+              ? "Running..."
+              : captureRetryRevision
+                ? "Start with pinned revision"
+                : "Deploy"}
+          </span>
         </button>
         <button
           type="button"

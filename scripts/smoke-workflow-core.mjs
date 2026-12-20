@@ -24,23 +24,40 @@ await once(portCheck, "listening");
 const { port } = portCheck.address();
 await new Promise((ok, bad) => portCheck.close((e) => e ? bad(e) : ok()));
 const dir = await mkdtemp(join(tmpdir(), "z8run-workflow-"));
-const app = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--port", String(port)], {
-  cwd: dir,
-  env: {
-    PATH: process.env.PATH, Z8_DATA_DIR: dir, Z8_NO_BROWSER: "1",
-    Z8_EGRESS_POLICY: "strict", Z8_EGRESS_ALLOW: "127.0.0.1",
-    ...(testDb ? {
-      Z8_DB_URL: testDb,
-      Z8_JWT_SECRET: randomBytes(32).toString("base64"),
-      Z8_VAULT_SECRET: randomBytes(32).toString("base64"),
-    } : {}),
-  },
-  stdio: "ignore",
-});
-const spawned = once(app, "spawn");
-spawned.catch(() => {});
-const closed = once(app, "close");
-closed.catch(() => {});
+const serverEnv = {
+  PATH: process.env.PATH, Z8_DATA_DIR: dir, Z8_NO_BROWSER: "1",
+  Z8_EGRESS_POLICY: "strict", Z8_EGRESS_ALLOW: "127.0.0.1",
+  ...(testDb ? {
+    Z8_DB_URL: testDb,
+    Z8_JWT_SECRET: randomBytes(32).toString("base64"),
+    Z8_VAULT_SECRET: randomBytes(32).toString("base64"),
+  } : {}),
+};
+let runtime;
+async function startServer() {
+  assert.equal(runtime, undefined);
+  const child = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--port", String(port)], {
+    cwd: dir, env: serverEnv, stdio: "ignore",
+  });
+  const closed = once(child, "close");
+  closed.catch(() => {});
+  runtime = { child, closed };
+  await once(child, "spawn");
+  for (let i = 0; i < 120 && child.exitCode === null && child.signalCode === null; i++) {
+    try { if ((await req("/api/v1/health")).ok) return; } catch {}
+    await sleep(100);
+  }
+  assert.fail("Disposable z8run did not start");
+}
+async function stopServer(signal = "SIGTERM") {
+  if (!runtime) return;
+  const { child, closed } = runtime;
+  if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  await Promise.race([closed, sleep(4000, undefined, { ref: false }).then(() => {
+    assert.fail("Disposable z8run did not stop");
+  })]);
+  runtime = undefined;
+}
 const req = (path, method = "GET", data, cookie) => fetch(`http://127.0.0.1:${port}${path}`, {
   method, signal: AbortSignal.timeout(8000),
   headers: { ...(data === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}) },
@@ -72,13 +89,7 @@ const barrier = createServer(async (request, response) => {
 }).listen(0, "127.0.0.1");
 try {
   await once(barrier, "listening");
-  await spawned;
-  let healthy = false;
-  for (let i = 0; i < 120 && app.exitCode === null; i++) {
-    try { if ((await req("/api/v1/health")).ok) { healthy = true; break; } } catch {}
-    await sleep(100);
-  }
-  assert.ok(healthy, "Disposable z8run did not start");
+  await startServer();
   const register = async (kind) => {
     const username = kind + suffix;
     const response = await req("/auth/register", "POST", {
@@ -211,10 +222,51 @@ try {
   assert.equal(retried.retry_of, failed.id);
   assert.notEqual(retried.trace_id, started.trace_id);
   assert.equal((await awaitRun(sandbox.path, (e) => e.trace_id === retried.trace_id)).status, "completed");
-  console.log(`Workflow core on ${testDb ? "PostgreSQL" : "SQLite"}: explicit webhook publish, 201/422 branch bodies, isolated overlapping JSON and execution histories, manual failure history, owner-only retry and successful recovery.`);
+  // New canvas, route and response are stored but must not go live on restart.
+  const draftRoute = "/intake-next";
+  const draftHook = `/hook/${intake.id}${draftRoute}`;
+  await save(intake.path, [
+    node("receive", "webhook-trigger", { method: "POST", path: draftRoute }),
+    node("transform", "function", { template: { version: "v2", reference: "{body.reference}" } }),
+    node("reply", "http-out", { statusCode: 202 }),
+  ], [wire("receive", "transform"), wire("transform", "reply")]);
+  const assertDraftIsNotPublished = async () => {
+    assert.deepEqual(
+      await body(await req(hook, "POST", { reference: "synthetic" }), 201), { accepted: true },
+    );
+    assert.equal((await req(draftHook, "POST", { reference: "synthetic" })).status, 404);
+  };
+  await assertDraftIsNotPublished();
+  await stopServer();
+  await startServer();
+  await assertDraftIsNotPublished();
+  const saved = await body(await call(intake.path));
+  assert.equal(saved.canvas_nodes[0].data.config.path, draftRoute, "editable draft survives too");
+  assert.equal((await req(intake.path, "GET", undefined, other)).status, 404);
+  assert.equal((await req(`${intake.path}/executions`, "GET", undefined, other)).status, 404);
+  assert.equal((await req(`${intake.path}/start`, "POST", undefined, other)).status, 404);
+  assert.equal((await req(`${intake.path}/stop`, "POST", undefined, other)).status, 404);
+  await assertDraftIsNotPublished();
+
+  // Only the owner's explicit publish replaces the old route and response.
+  await body(await call(`${intake.path}/start`, "POST"));
+  assert.equal((await req(hook, "POST", { reference: "synthetic" })).status, 404);
+  assert.deepEqual(
+    await body(await req(draftHook, "POST", { reference: "synthetic" }), 202),
+    { version: "v2", reference: "synthetic" },
+  );
+  await body(await call(`${intake.path}/stop`, "POST"));
+  for (const path of [hook, draftHook]) {
+    assert.equal((await req(path, "POST", {})).status, 404);
+  }
+  await stopServer();
+  await startServer();
+  for (const path of [hook, draftHook]) {
+    assert.equal((await req(path, "POST", {})).status, 404, "stopped routes stay stopped on restart");
+  }
+  console.log(`Workflow core on ${testDb ? "PostgreSQL" : "SQLite"}: published webhook versions, overlapping responses, restart and stop, owner isolation, and manual retry.`);
 } finally {
-  if (app.exitCode === null) app.kill("SIGKILL");
-  try { await closed; } catch {}
+  try { await stopServer("SIGKILL"); } catch {}
   await new Promise((resolve) => {
     barrier.close(resolve);
     barrier.closeAllConnections();

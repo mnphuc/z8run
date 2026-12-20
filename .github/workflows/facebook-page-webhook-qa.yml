@@ -1,0 +1,36 @@
+name: Facebook Page webhook QA
+
+on:
+  push:
+    branches: [dot/facebook-page-webhook-qa]
+    paths: [.github/workflows/facebook-page-webhook-qa.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Print Rust formatting diff, if any
+        run: cargo fmt --all -- --check || true
+      - name: Unit tests for Facebook signature and event handling
+        run: cargo test --locked -p z8run-api --lib facebook_hook
+      - name: Build the CLI
+        run: cargo build --locked -p z8run-cli
+      - name: Run real API and default SQLite locally
+        run: |
+          node scripts/smoke-facebook-webhook.mjs ./target/debug/z8run
+          node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

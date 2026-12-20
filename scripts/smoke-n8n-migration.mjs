@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { convertN8nExport } from "./convert-n8n.mjs";
 
-if (!process.argv[2]) throw new Error("Usage: node scripts/smoke-n8n-migration.mjs /path/to/z8run");
+if (!process.argv[2]) throw new Error("Usage: node scripts/smoke-n8n-migration.mjs /path/to/z8run [--native]");
+const nativeConverter = process.argv[3] === "--native";
 const listener = net.createServer().listen({ host: "127.0.0.1", port: 0 });
 await once(listener, "listening");
 const { port } = listener.address();
@@ -39,7 +42,7 @@ try {
     body: JSON.stringify(body),
   });
   const registered = await post("/auth/register", {
-    email: "migration@example.test", username: "migration", password: "Smoke-test-only-3!",
+    email: "migration@example.test", username: "migration", password: `Temporary-7!${randomUUID()}`,
   });
   assert.ok(registered.ok, `Register returned ${registered.status}`);
   const cookie = registered.headers.getSetCookie().find((value) => value.startsWith("z8_session="))?.split(";")[0];
@@ -90,8 +93,22 @@ try {
       body: { service: "migration", count: 3, active: false } },
   ];
   for (const check of checks) {
-    const fixture = JSON.parse(await readFile(new URL(`./fixtures/${check.file}`, import.meta.url), "utf8"));
-    const imported = await post("/api/v1/flows/import", convertN8nExport(fixture), cookie);
+    const fixtureURL = new URL(`./fixtures/${check.file}`, import.meta.url);
+    const fixture = JSON.parse(await readFile(fixtureURL, "utf8"));
+    const reference = convertN8nExport(fixture);
+    let converted = reference;
+    if (nativeConverter) {
+      const native = spawnSync(binary, ["convert-n8n", fileURLToPath(fixtureURL)], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { ...process.env, PATH: "" },
+        timeout: 5000,
+      });
+      assert.equal(native.status, 0, `Native converter failed: ${native.stderr}`);
+      converted = JSON.parse(native.stdout);
+      assert.deepEqual(converted, reference, `Native converter differs for ${check.file}`);
+    }
+    const imported = await post("/api/v1/flows/import", converted, cookie);
     assert.ok(imported.ok, `Import returned ${imported.status} for ${check.file}`);
     const { id, status } = await imported.json();
     assert.equal(status, "idle");

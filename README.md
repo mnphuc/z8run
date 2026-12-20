@@ -269,19 +269,25 @@ authentication-header masking are outside the supported subset:
   response formats and custom options remain unsupported.
 
 ```sh
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-static-json.json > static-json.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-direct-projection.json > direct-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-projection.json > last-projection.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook.json > example.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-static-json.json > static-json.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-direct-projection.json > direct-projection.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-last-projection.json > last-projection.z8flow.json
+# Optional developer checks (Node.js is used only by the test harness):
 node --test scripts/*.test.mjs
-# Optional full smoke test against a built z8run CLI on a disposable loopback server:
-node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
+node scripts/smoke-n8n-migration.mjs ./target/debug/z8run --native
 ```
+
+The Rust CLI converter reads a local JSON file (up to 8 MiB) and prints only
+the z8run JSON to standard output. It does not need Node.js or a running server.
+The JavaScript converter remains a developer parity reference. On legacy
+Windows PowerShell 5.1, redirect with `cmd /c` or use `Set-Content -Encoding UTF8`
+to keep the output UTF-8.
 
 Import the generated document in the z8run flow list and review it before
 starting the flow. The webhook will have a new URL. This converter does not

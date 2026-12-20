@@ -6,6 +6,7 @@
 mod desktop;
 mod init;
 mod interval_schedule;
+mod n8n_converter;
 mod secrets;
 
 use clap::{Parser, Subcommand};
@@ -92,6 +93,12 @@ enum Commands {
     /// Show system information
     Info,
 
+    /// Convert a supported n8n JSON export to z8run JSON on stdout (offline)
+    ConvertN8n {
+        /// Path to the n8n workflow JSON export
+        file: std::path::PathBuf,
+    },
+
     /// Validate a flow file
     Validate {
         /// Path to the flow file (JSON)
@@ -126,6 +133,15 @@ enum PluginAction {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Offline conversion does not need dotenv, stored server config or tracing.
+    if let Ok(Cli {
+        command: Some(Commands::ConvertN8n { file }),
+        ..
+    }) = Cli::try_parse()
+    {
+        return n8n_converter::write_converted_export(&file, std::io::stdout().lock());
+    }
+
     // Load .env file (silently ignore if not found)
     dotenvy::dotenv().ok();
 
@@ -201,6 +217,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Commands::Info) => {
             cmd_info();
+        }
+        Some(Commands::ConvertN8n { file }) => {
+            n8n_converter::write_converted_export(&file, std::io::stdout().lock())?;
         }
         Some(Commands::Validate { file }) => {
             cmd_validate(&file).await?;

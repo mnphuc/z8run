@@ -171,6 +171,41 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     unit: "ms",
   },
 
+  "google-calendar:calendarId": {
+    type: "text",
+    placeholder: "primary",
+    hint: "Use primary or a literal Google Calendar ID, not a URL.",
+  },
+  "google-calendar:timeMin": {
+    type: "text",
+    placeholder: "2026-12-20T00:00:00Z",
+    hint: "RFC3339 with a time zone; this is the exclusive lower bound on event ends.",
+    mono: true,
+  },
+  "google-calendar:timeMax": {
+    type: "text",
+    placeholder: "2026-12-21T00:00:00Z",
+    hint: "Exclusive upper bound on event starts, up to 31 days after the lower bound.",
+    mono: true,
+  },
+  "google-calendar:pageSize": {
+    type: "number",
+    min: 1,
+    max: 100,
+    defaultValue: 50,
+  },
+  "google-calendar:pageToken": {
+    type: "text",
+    hint: "Optional nextPageToken from a previous result with the same filters.",
+    mono: true,
+  },
+  "google-calendar:token": {
+    type: "text",
+    placeholder: "vault:google-calendar-read",
+    hint: "Required before running. Store the read-only OAuth access token in Vault and enter its reference here.",
+    mono: true,
+  },
+
   // ─── JSON Transform ────────────────────────────────────────────
   "json:action": {
     type: "select",

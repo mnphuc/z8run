@@ -268,6 +268,27 @@ fn validate_github_issues_token(data: &serde_json::Value) -> Result<(), ApiError
     Ok(())
 }
 
+/// Keep raw Calendar access tokens out of saved/exported canvas data.
+fn validate_google_calendar_token(data: &serde_json::Value) -> Result<(), ApiError> {
+    let kind = data["type"].as_str().or_else(|| data["nodeType"].as_str());
+    if kind != Some("google-calendar") {
+        return Ok(());
+    }
+    if let Some(token) = data["config"].get("token") {
+        if !token.as_str().is_some_and(|token| {
+            token.is_empty()
+                || token.strip_prefix("vault:").is_some_and(|key| {
+                    key == key.trim() && !key.is_empty() && !key.chars().any(char::is_control)
+                })
+        }) {
+            return Err(ApiError::bad_request(
+                "Google Calendar: use a Vault reference for the OAuth access token",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates the structural shape of a canvas payload before it is stored.
 ///
 /// Catches malformed data early with actionable errors instead of letting it
@@ -307,6 +328,7 @@ fn validate_canvas(payload: &serde_json::Value) -> Result<(), ApiError> {
                 )));
             }
             validate_github_issues_token(data)?;
+            validate_google_calendar_token(data)?;
         }
     }
 
@@ -854,6 +876,7 @@ pub(crate) async fn canvas_to_flow_with_vault(
         let canvas_id = canvas_node["id"].as_str().unwrap_or("unknown").to_string();
         let data = &canvas_node["data"];
         validate_github_issues_token(data)?;
+        validate_google_calendar_token(data)?;
 
         // Extract the node type (try "type" first, then "nodeType" for curl-created nodes)
         let node_type_str = data["type"]
@@ -1680,6 +1703,7 @@ async fn import_flow(
         "filter",
         "function",
         "github-issues",
+        "google-calendar",
         "http-in",
         "http-out",
         "http-request",
@@ -1713,6 +1737,7 @@ async fn import_flow(
 
         for node in canvas_nodes {
             validate_github_issues_token(&node["data"])?;
+            validate_google_calendar_token(&node["data"])?;
             let node_type = node["data"]["type"].as_str().unwrap_or("unknown");
             // VALID_NODE_TYPES covers the built-ins, which are known at compile
             // time. WASM plugins are registered at startup and cannot be in a

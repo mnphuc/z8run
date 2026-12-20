@@ -703,6 +703,79 @@ async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob:
         .contains("Recursive"));
 }
 
+async fn check_google_calendar_import_requires_vault(app: &Router, alice: &str, bob: &str) {
+    let node = |token: &str| {
+        json!({"id":"calendar","data":{
+            "type":"google-calendar",
+            "config":{"calendarId":"primary","timeMin":"2026-12-20T00:00:00Z",
+                "timeMax":"2026-12-21T00:00:00Z","pageSize":10,"token":token}
+        }})
+    };
+    let import = |token: &str| {
+        json!({
+            "export_format":1,
+            "flow":{"name":"Calendar import","canvas_nodes":[node(token)],"canvas_edges":[]}
+        })
+    };
+    let path = "/api/v1/flows/import";
+    let (status, denied) = send(
+        app,
+        "POST",
+        path,
+        Some(alice),
+        Some(import("fixture-inline-token")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!denied.to_string().contains("fixture-inline-token"));
+
+    let (status, imported) = send(
+        app,
+        "POST",
+        path,
+        Some(alice),
+        Some(import("vault:calendar-key-not-present")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let id = imported["id"].as_str().unwrap();
+    let path = format!("/api/v1/flows/{id}");
+    let (status, canvas) = send(app, "GET", &path, Some(alice), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        canvas["canvas_nodes"][0],
+        node("vault:calendar-key-not-present")
+    );
+    assert_eq!(
+        send(app, "GET", &path, Some(bob), None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            &path,
+            Some(alice),
+            Some(json!({
+                "canvas_nodes":[node("fixture-inline-token")]
+            }))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // No provider request: this deliberately absent Vault key must fail at
+    // node configuration/validation before any connection is opened.
+    let (status, started) = deploy(app, alice, id).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let execution = await_execution(app, alice, id, &started["trace_id"]).await;
+    assert_eq!(execution["status"], "error");
+    assert!(execution["error"]
+        .as_str()
+        .unwrap()
+        .contains("Vault OAuth access token"));
+}
+
 async fn check_published_subflows(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let leaf_node = |version: &str| {
         json!({"id":"copy","data":{
@@ -1139,6 +1212,7 @@ async fn hook_and_flow_ownership_security() {
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
     check_published_subflows(&app, &state, &alice, &bob).await;
+    check_google_calendar_import_requires_vault(&app, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;

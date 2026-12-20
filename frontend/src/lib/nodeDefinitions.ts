@@ -216,6 +216,26 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     },
   },
   {
+    type: "google-calendar",
+    label: "Google Calendar",
+    category: "process",
+    icon: "Clock",
+    description: "Read a page of calendar events in a bounded time window",
+    inputs: [{ id: "input", name: "Input", type: "any" }],
+    outputs: [
+      { id: "output", name: "Events", type: "object" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: {
+      calendarId: "primary",
+      timeMin: "",
+      timeMax: "",
+      pageSize: 50,
+      pageToken: "",
+      token: "",
+    },
+  },
+  {
     type: "filter",
     label: "Filter",
     category: "process",

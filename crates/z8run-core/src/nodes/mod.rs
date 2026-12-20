@@ -18,6 +18,7 @@ pub mod embeddings;
 pub mod filter;
 pub mod function;
 pub mod github_issues;
+pub mod google_calendar;
 pub mod http_in;
 pub mod http_out;
 pub mod http_request;
@@ -49,6 +50,11 @@ use std::sync::Arc;
 
 /// Registers all built-in node types with the engine.
 pub async fn register_builtin_nodes(engine: &FlowEngine) {
+    engine
+        .register_node_type(
+            Arc::new(google_calendar::GoogleCalendarNodeFactory) as Arc<dyn NodeExecutorFactory>
+        )
+        .await;
     engine
         .register_node_type(Arc::new(debug::DebugNodeFactory) as Arc<dyn NodeExecutorFactory>)
         .await;

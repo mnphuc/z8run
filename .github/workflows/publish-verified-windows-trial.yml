@@ -1,0 +1,81 @@
+name: Publish verified Windows trial
+
+on:
+  push:
+    branches: [release/windows-v0.2.1-rc.1]
+    paths: [.github/workflows/publish-verified-windows-trial.yml]
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-windows-v0.2.1-rc.1
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API_REPO: repos/mnphuc/z8run
+      BUILD_ID: '50617905529'
+      BUILD_SHA: efa1a6fdb48d9bd4b32cb61f01298db6c517d460
+      SOURCE_SHA: ef00385d9fd66d38d5eefd32f54b7217941ef402
+      TAG: v0.2.1-rc.1
+      ZIP: z8run-windows-x86_64.zip
+    steps:
+      - name: Wait for the exact Windows build and draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 410); do
+            if ! run=$(gh api "$API_REPO/actions/runs/$BUILD_ID"); then
+              sleep 10
+              continue
+            fi
+            jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .name == "Windows trial release" and .event == "push"' <<< "$run" >/dev/null
+            if jq -e '.status == "completed"' <<< "$run" >/dev/null; then
+              jq -e '.conclusion == "success"' <<< "$run" >/dev/null
+              jobs=$(gh api "$API_REPO/actions/runs/$BUILD_ID/jobs?filter=latest")
+              jq -e '[.jobs[] | select(.conclusion == "success") | .name] | contains(["Build and smoke-test Windows x86_64", "Create draft Windows release"])' <<< "$jobs" >/dev/null
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the Windows build"
+          exit 1
+      - name: Verify exact draft assets and publish as a prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=$(gh api --paginate --slurp "$API_REPO/releases?per_page=100" |
+            jq -ce --arg tag "$TAG" 'map(.[]) | map(select(.tag_name == $tag)) | select(length == 1) | .[0]')
+          jq -e --arg sha "$SOURCE_SHA" --arg zip "$ZIP" '
+            .draft == true and .prerelease == true and .target_commitish == $sha and
+            ([.assets[] | select(.state == "uploaded") | .name] | sort) == ([$zip, ($zip + ".sha256")] | sort)
+          ' <<< "$draft" >/dev/null
+          for name in "$ZIP" "$ZIP.sha256"; do
+            asset_id=$(jq -er --arg file "$name" '.assets[] | select(.name == $file) | .id' <<< "$draft")
+            gh api -H 'Accept: application/octet-stream' "$API_REPO/releases/assets/$asset_id" > "$name"
+          done
+          grep -Ex "[0-9a-f]{64}  z8run-windows-x86_64[.]zip" "$ZIP.sha256" >/dev/null
+          sha256sum --check "$ZIP.sha256"
+          unzip -t "$ZIP"
+          test "$(unzip -Z1 "$ZIP")" = z8run.exe
+          release_id=$(jq -er '.id' <<< "$draft")
+          if existing=$(gh api "$API_REPO/git/ref/tags/$TAG" 2>&1); then
+            jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$existing" >/dev/null
+          elif ! grep -q 'HTTP 404' <<< "$existing"; then
+            echo "::error::Could not verify the release tag"
+            exit 1
+          fi
+          published=$(gh api --method PATCH "$API_REPO/releases/$release_id" -F draft=false -F prerelease=true)
+          jq -e '.draft == false and .prerelease == true and (.assets | length == 2)' <<< "$published" >/dev/null
+          {
+            echo '### Published Windows prerelease'
+            jq -r '.html_url, (.assets[] | .browser_download_url)' <<< "$published"
+            cat "$ZIP.sha256"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

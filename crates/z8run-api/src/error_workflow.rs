@@ -58,7 +58,10 @@ pub(crate) fn eligible(flow: &Flow) -> bool {
             .as_str()
             .or_else(|| node["data"]["nodeType"].as_str())
             .unwrap_or("");
-        if crate::routes::is_external_trigger(kind) || kind == crate::subflows::CALL {
+        if crate::routes::is_external_trigger(kind)
+            || kind == crate::subflows::CALL
+            || crate::google_connect::canvas_has_reference(&node["data"])
+        {
             return false;
         }
         if !edges.is_some_and(|edges| edges.iter().any(|edge| edge["target"].as_str() == Some(id)))

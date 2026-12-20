@@ -77,6 +77,7 @@ async fn run(state: &AppState, queue: &dyn JobQueue, claim: &JobClaim) -> JobOut
         return JobOutcome::Failed;
     };
     if flow.nodes.is_empty()
+        || crate::google_connect::has_bound_reference(&flow)
         || flow
             .nodes
             .iter()

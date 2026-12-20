@@ -2515,12 +2515,15 @@ export function ConfigPanel() {
 
   const data = node.data as unknown as Z8NodeData;
   const color = CATEGORY_COLORS[data.category] ?? "#6366f1";
-  const config = data.config ?? {};
+  const nodeType = String(data.nodeType ?? data.type ?? "unknown");
+  const config =
+    nodeType === "google-sheets" || nodeType === "google-calendar"
+      ? { connectionId: "", ...data.config }
+      : (data.config ?? {});
   const inputs = data.inputs ?? [];
   const outputs = data.outputs ?? [];
   const status: NodeStatus = data.status ?? "idle";
   const statusBadge = STATUS_BADGES[status] ?? STATUS_BADGES.idle;
-  const nodeType = String(data.nodeType ?? data.type ?? "unknown");
 
   const handleConfigChange = (key: string, value: unknown) => {
     updateNodeData(selectedNodeId, {

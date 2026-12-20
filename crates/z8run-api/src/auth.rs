@@ -98,7 +98,7 @@ const SESSION_TTL_HOURS: i64 = 24;
 ///
 /// Enable in production via `Z8_COOKIE_SECURE=true`. Off by default so local
 /// http dev keeps working (a `Secure` cookie is not sent over plain http).
-fn cookie_secure() -> bool {
+pub(crate) fn cookie_secure() -> bool {
     matches!(
         std::env::var("Z8_COOKIE_SECURE").ok().as_deref(),
         Some("1") | Some("true") | Some("TRUE") | Some("yes")

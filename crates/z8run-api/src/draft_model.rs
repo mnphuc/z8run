@@ -27,6 +27,49 @@ fn model_timeout(value: Option<&OsStr>) -> Result<Duration, &'static str> {
         .ok_or(MODEL_TIMEOUT_ERROR)
 }
 
+const MODEL_CONCURRENCY_ENV: &str = "Z8_DRAFT_MODEL_MAX_CONCURRENT";
+const MODEL_CONCURRENCY_ERROR: &str =
+    "Z8_DRAFT_MODEL_MAX_CONCURRENT must be an integer from 1 to 4";
+
+/// A validated limit for draft generation requests on one API process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DraftConcurrency(usize);
+
+impl Default for DraftConcurrency {
+    fn default() -> Self {
+        Self(4)
+    }
+}
+
+impl DraftConcurrency {
+    pub fn new(limit: usize) -> Result<Self, &'static str> {
+        if (1..=4).contains(&limit) {
+            Ok(Self(limit))
+        } else {
+            Err(MODEL_CONCURRENCY_ERROR)
+        }
+    }
+
+    fn parse(value: Option<&OsStr>) -> Result<Self, &'static str> {
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            return Ok(Self::default());
+        };
+        let limit = match value.to_str().map(str::as_bytes) {
+            Some([digit @ b'1'..=b'4']) => usize::from(*digit - b'0'),
+            _ => return Err(MODEL_CONCURRENCY_ERROR),
+        };
+        Self::new(limit)
+    }
+
+    pub fn from_env() -> Result<Self, &'static str> {
+        Self::parse(std::env::var_os(MODEL_CONCURRENCY_ENV).as_deref())
+    }
+
+    pub(crate) fn limit(self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("The configured model could not return a valid draft")]
 pub struct DraftModelError;
@@ -170,6 +213,41 @@ mod tests {
             assert_eq!(
                 model_timeout(Some(OsStr::from_bytes(&[255]))),
                 Err(MODEL_TIMEOUT_ERROR)
+            );
+        }
+    }
+
+    #[test]
+    fn model_concurrency_defaults_and_rejects_invalid_overrides() {
+        assert_eq!(DraftConcurrency::parse(None).unwrap().limit(), 4);
+        assert_eq!(
+            DraftConcurrency::parse(Some(OsStr::new("")))
+                .unwrap()
+                .limit(),
+            4
+        );
+        for limit in 1..=4 {
+            let raw = limit.to_string();
+            assert_eq!(
+                DraftConcurrency::parse(Some(OsStr::new(&raw))),
+                DraftConcurrency::new(limit)
+            );
+        }
+        for raw in ["0", "5", "-1", "+1", "01", " 1", "1 ", "1.0", "1000"] {
+            assert_eq!(
+                DraftConcurrency::parse(Some(OsStr::new(raw))),
+                Err(MODEL_CONCURRENCY_ERROR)
+            );
+        }
+        for limit in [0, 5, usize::MAX] {
+            assert_eq!(DraftConcurrency::new(limit), Err(MODEL_CONCURRENCY_ERROR));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                DraftConcurrency::parse(Some(OsStr::from_bytes(&[255]))),
+                Err(MODEL_CONCURRENCY_ERROR)
             );
         }
     }

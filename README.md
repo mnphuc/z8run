@@ -524,6 +524,15 @@ silently expanding the deadline. Longer requests hold a draft slot longer and ma
 a matching reverse-proxy timeout. The token and response-size limits
 remain unchanged.
 
+`Z8_DRAFT_MODEL_MAX_CONCURRENT` sets the maximum simultaneous AI draft
+generations per API process: 1 to 4, default 4 if unset or empty. Other
+values fail startup when model assistance is enabled. Once all slots are
+taken, new preview requests receive HTTP 429 immediately, without contacting
+the model or being queued by z8run. A value of 1 can suit a single-slot
+local CPU model. This is not a provider quota or a shared limit across
+replicas. Ending a client request does not guarantee the model stopped work.
+Nothing is automatically retried, saved, run, or published.
+
 Send `POST /api/v1/flows/{id}/drafts/generate` with
 `base_updated_at`, `intent` (`create` or `repair`), `instruction`,
 and `allow_model_request: true`. This sends the instruction to the

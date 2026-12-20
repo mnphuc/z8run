@@ -87,7 +87,7 @@ impl AppState {
             job_queue: None,
             google_connect,
             draft_model: None,
-            draft_slots: tokio::sync::Semaphore::new(4),
+            draft_slots: tokio::sync::Semaphore::new(crate::draft_model::DraftConcurrency::default().limit()),
             job_worker_started: AtomicBool::new(false),
             vault,
             jwt_secret,
@@ -107,6 +107,12 @@ impl AppState {
     /// Configure an explicitly enabled draft model before starting the server.
     pub fn with_draft_model(mut self, model: Arc<dyn crate::draft_model::DraftModel>) -> Self {
         self.draft_model = Some(model);
+        self
+    }
+
+    /// Set the validated per-process admission limit before exposing the API.
+    pub fn with_draft_concurrency(mut self, limit: crate::draft_model::DraftConcurrency) -> Self {
+        self.draft_slots = tokio::sync::Semaphore::new(limit.limit());
         self
     }
 

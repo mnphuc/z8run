@@ -112,3 +112,20 @@ double, tests both successful outcomes including no matches, and verifies
 that a structurally valid wrong proposal can run yet fail the outcome check.
 A successful local test does not prove that any live model understands the
 request or can derive the correct workflow.
+
+## Model admission limits
+
+`Z8_DRAFT_MODEL_MAX_CONCURRENT` accepts one digit from 1 to 4, default 4
+if unset or empty, and rejects invalid overrides at startup when model
+assistance is enabled. It is scoped to one API process, not a shared
+replica limit or the provider's capacity. Requests above the limit return
+HTTP 429 without queuing in z8run or sending another prompt. Retry manually
+after another preview has finished. For a one-slot local model, setting the
+limit to 1 can avoid filling the model's own queue with extra previews.
+
+If you close the editor or abort a client request, the model may continue
+working and consuming its own resources. The API request deadline and
+admission count do not mean inference has been canceled. Neither a busy
+response nor an abandoned preview saves, starts, or publishes a workflow.
+The provider smoke script makes sequential preview requests to its own API
+process; it is not a concurrency or saturation test.

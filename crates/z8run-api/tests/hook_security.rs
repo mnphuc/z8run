@@ -117,7 +117,8 @@ async fn test_app() -> (Router, Arc<AppState>, Arc<ScriptedModel>) {
         vault,
         "integration-test-jwt-secret".to_string(),
         0,
-    ).with_draft_model(model.clone()));
+    ).with_draft_model(model.clone())
+        .with_draft_concurrency(z8run_api::draft_model::DraftConcurrency::new(1).unwrap()));
     z8run_core::nodes::register_builtin_nodes(&state.engine).await;
     (build_router(Arc::clone(&state)), state, model)
 }
@@ -1214,6 +1215,72 @@ async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedMode
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
+async fn check_busy_model_admission(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    alice: &str,
+    bob: &str,
+) {
+    let a = create_flow(app, alice, vec![], vec![]).await;
+    let b = create_flow(app, bob, vec![], vec![]).await;
+    let a_path = format!("/api/v1/flows/{a}");
+    let b_path = format!("/api/v1/flows/{b}");
+    let (_, a_before) = send(app, "GET", &a_path, Some(alice), None).await;
+    let (_, b_before) = send(app, "GET", &b_path, Some(bob), None).await;
+    let a_generate = format!("{a_path}/drafts/generate");
+    let b_generate = format!("{b_path}/drafts/generate");
+    let input = |before: &Value, instruction: &str| {
+        json!({"base_updated_at":before["updated_at"],"intent":"create",
+            "instruction":instruction,"allow_model_request":true})
+    };
+    let a_input = input(&a_before, "first synthetic owner");
+    let b_input = input(&b_before, "second synthetic owner");
+    let draft = json!({"nodes":[{"id":"test","label":"Constant","operation":{"kind":"literal","value":7}}],"edges":[]});
+    let before_count = model.calls.lock().unwrap().len();
+    model.push(draft.clone());
+    model.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = send(app, "POST", &a_generate, Some(alice), Some(a_input));
+    let contest = async {
+        model.entered.notified().await;
+        // The first request is still blocked in the model. The second owner
+        // must receive a response without making any second model call or
+        // waiting for the first request's permit.
+        let (status, busy) = send(app, "POST", &b_generate, Some(bob), Some(b_input.clone())).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{busy}");
+        assert!(busy["error"]["message"].as_str().unwrap().contains("busy"));
+        assert_eq!(model.calls.lock().unwrap().len(), before_count + 1);
+        model.resume.notify_one();
+    };
+    let ((status, preview), ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(first, contest)
+    })
+    .await
+    .expect("busy caller must not queue behind a held permit");
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["requires_review"], true);
+
+    model.push(draft);
+    let (status, recovered) = send(app, "POST", &b_generate, Some(bob), Some(b_input)).await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(recovered["requires_review"], true);
+    assert_eq!(model.calls.lock().unwrap().len(), before_count + 2);
+
+    for (id, path, owner, previous) in [(a, a_path, alice, a_before), (b, b_path, bob, b_before)] {
+        let (_, unchanged) = send(app, "GET", &path, Some(owner), None).await;
+        assert_eq!(unchanged["updated_at"], previous["updated_at"]);
+        assert_eq!(unchanged["canvas_nodes"], previous["canvas_nodes"]);
+        assert_eq!(unchanged["deployed"], false);
+        let id = uuid::Uuid::parse_str(&id).unwrap();
+        assert!(state
+            .executions
+            .get_history(id, 50)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
 async fn check_ai_field_mapping_execution(
     app: &Router,
     state: &AppState,
@@ -2007,6 +2074,7 @@ async fn hook_and_flow_ownership_security() {
     check_google_calendar_import_requires_vault(&app, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
+    check_busy_model_admission(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;
     check_ai_field_mapping_execution(&app, &state, &model, &alice).await;
     check_ai_json_text_round_trip(&app, &state, &model, &alice).await;

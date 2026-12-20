@@ -485,7 +485,9 @@ async fn cmd_serve(
         state
     } else if let Some(model) = z8run_api::draft_model::configured_from_env()
         .map_err(anyhow::Error::msg)? {
-        state.with_draft_model(model)
+        let limit = z8run_api::draft_model::DraftConcurrency::from_env()
+            .map_err(anyhow::Error::msg)?;
+        state.with_draft_model(model).with_draft_concurrency(limit)
     } else {
         state
     };

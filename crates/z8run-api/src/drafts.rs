@@ -496,7 +496,7 @@ pub(crate) async fn generate_draft(
     };
     let _slot = state.draft_slots.try_acquire().map_err(|_| ApiError {
         status: StatusCode::TOO_MANY_REQUESTS,
-        message: "Draft model is busy".into(),
+        message: "This server is busy generating AI drafts. Try again when a preview finishes.".into(),
     })?;
     let response = model
         .propose(&body.instruction, shape)

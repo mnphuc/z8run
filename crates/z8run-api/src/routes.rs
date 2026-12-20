@@ -657,7 +657,7 @@ async fn start_flow(
             &mut exec_flow,
             claims.sub,
             state.google_connect.as_deref(),
-        )?;
+        ).await?;
     }
 
     info!(

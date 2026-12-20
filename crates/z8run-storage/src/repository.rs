@@ -9,6 +9,14 @@ use crate::StorageError;
 /// Implemented for both SQLite and PostgreSQL.
 #[async_trait::async_trait]
 pub trait FlowRepository: Send + Sync {
+    /// Open the dedicated Google Connect grant store, never the generic Vault.
+    async fn open_google_grants(
+        &self,
+        _key: &[u8; 32],
+    ) -> Result<crate::google_grants::GoogleGrantStore, StorageError> {
+        Err(StorageError::Database("Google Connect persistence is unavailable on this backend".into()))
+    }
+
     /// Saves a flow (creates or updates).
     async fn save_flow(&self, flow: &Flow) -> Result<(), StorageError>;
 

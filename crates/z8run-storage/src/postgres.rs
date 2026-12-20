@@ -45,6 +45,13 @@ impl PgStorage {
 
 #[async_trait::async_trait]
 impl FlowRepository for PgStorage {
+    async fn open_google_grants(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<crate::google_grants::GoogleGrantStore, StorageError> {
+        crate::google_grants::GoogleGrantStore::postgres(self.pool.clone(), key).await
+    }
+
     async fn save_flow(&self, flow: &Flow) -> Result<(), StorageError> {
         let id = flow.id.to_string();
         let data =

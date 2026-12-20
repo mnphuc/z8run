@@ -69,22 +69,23 @@ impl AppState {
             ),
         );
 
+        let google_connect = crate::google_connect::GoogleConnect::from_env()
+            .unwrap_or_else(|reason| {
+                tracing::warn!(reason, "Google Connect remains disabled");
+                None
+            })
+            .map(|connect| {
+                let connect = Arc::new(connect);
+                connect.spawn_maintenance(Arc::clone(&storage));
+                connect
+            });
         Self {
             engine,
             storage,
             user_storage,
             executions,
             job_queue: None,
-            google_connect: crate::google_connect::GoogleConnect::from_env()
-                .unwrap_or_else(|reason| {
-                    tracing::warn!(reason, "Google Connect remains disabled");
-                    None
-                })
-                .map(|connect| {
-                    let connect = Arc::new(connect);
-                    connect.spawn_pruner();
-                    connect
-                }),
+            google_connect,
             draft_model: None,
             draft_slots: tokio::sync::Semaphore::new(4),
             job_worker_started: AtomicBool::new(false),

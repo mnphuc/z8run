@@ -1,8 +1,8 @@
-//! Short-lived browser Google consent. OAuth grants are purpose-bound and never use the generic Vault.
+//! Short-lived browser Google consent, in memory or encrypted at rest in a purpose-bound store.
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -13,6 +13,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use oauth2::{
     basic::{BasicClient, BasicTokenResponse, BasicTokenType},
     AccessToken, AsyncHttpClient, AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret,
@@ -33,6 +34,11 @@ use crate::{
     error::ApiError,
     state::AppState,
 };
+use z8run_storage::{
+    google_grants::{valid_online_token, GoogleGrantMetadata, GoogleGrantScope, GoogleGrantStore},
+    repository::FlowRepository,
+};
+use zeroize::Zeroizing;
 
 pub(crate) const CALLBACK_PATH: &str = "/api/v1/google-connect/callback";
 const AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -63,6 +69,20 @@ impl Capability {
         match self {
             Self::SheetsRead => SHEETS_SCOPE,
             Self::CalendarOwnedEventsRead => CALENDAR_SCOPE,
+        }
+    }
+
+    fn durable(self) -> GoogleGrantScope {
+        match self {
+            Self::SheetsRead => GoogleGrantScope::SheetsRead,
+            Self::CalendarOwnedEventsRead => GoogleGrantScope::CalendarOwnedEventsRead,
+        }
+    }
+
+    fn from_durable(scope: GoogleGrantScope) -> Self {
+        match scope {
+            GoogleGrantScope::SheetsRead => Self::SheetsRead,
+            GoogleGrantScope::CalendarOwnedEventsRead => Self::CalendarOwnedEventsRead,
         }
     }
 
@@ -173,11 +193,74 @@ impl Entries {
     }
 }
 
+// A required durable deployment cannot accidentally fall back to memory.
+enum GrantMode {
+    Volatile,
+    Durable(Box<OnceLock<GoogleGrantStore>>),
+}
+
+impl GrantMode {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Volatile => true,
+            Self::Durable(store) => store.get().is_some(),
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Volatile => "volatile",
+            Self::Durable(_) => "durable",
+        }
+    }
+}
+
+fn decode_storage_key(raw: &str) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    if raw.len() != 44 {
+        return Err("Google Connect key must be 32 random bytes in standard base64");
+    }
+    let bytes = Zeroizing::new(
+        STANDARD
+            .decode(raw)
+            .map_err(|_| "invalid Google Connect storage key format")?,
+    );
+    let source: &[u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "Google Connect key must contain 32 bytes")?;
+    let mut key = Zeroizing::new([0; 32]);
+    key.copy_from_slice(source);
+    Ok(key)
+}
+
+fn durable_unavailable() -> ApiError {
+    ApiError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        message: "Google Connect storage is unavailable".into(),
+    }
+}
+
 pub(crate) struct GoogleConnect {
     client: Client,
     origin: String,
     exchange: Arc<dyn Exchange>,
     entries: Mutex<Entries>,
+    grant_mode: GrantMode,
+}
+
+struct ExpiresAt {
+    timestamp: chrono::DateTime<chrono::Utc>,
+    epoch: i64,
+}
+
+impl ExpiresAt {
+    fn new(valid_for: Duration) -> Self {
+        let timestamp = chrono::Utc::now() + chrono::Duration::seconds(valid_for.as_secs() as i64);
+        Self {
+            timestamp,
+            epoch: timestamp.timestamp(),
+        }
+    }
 }
 
 fn hash(value: &str) -> Digest32 {
@@ -225,6 +308,7 @@ impl GoogleConnect {
             origin: parsed.origin().ascii_serialization(),
             exchange,
             entries: Mutex::new(Entries::default()),
+            grant_mode: GrantMode::Volatile,
         })
     }
 
@@ -244,18 +328,53 @@ impl GoogleConnect {
         let exchange = Arc::new(FixedExchange {
             client: EgressClient::without_redirects(EgressPolicy::from_env()),
         });
-        Self::new(id, secret, &callback, exchange).map(Some)
+        let mut connect = Self::new(id, secret, &callback, exchange)?;
+        match std::env::var("Z8_GOOGLE_CONNECT_PERSIST") {
+            Ok(value) if value == "1" => connect.grant_mode = GrantMode::Durable(Box::default()),
+            Ok(value) if value == "0" => (),
+            Err(std::env::VarError::NotPresent) => (),
+            _ => return Err("Z8_GOOGLE_CONNECT_PERSIST must be 0 or 1"),
+        }
+        Ok(Some(connect))
     }
 
-    pub(crate) fn spawn_pruner(self: &Arc<Self>) {
+    async fn initialize_durable(&self, storage: &dyn FlowRepository) -> Result<(), &'static str> {
+        let GrantMode::Durable(slot) = &self.grant_mode else {
+            return Ok(());
+        };
+        let raw = Zeroizing::new(
+            std::env::var("Z8_GOOGLE_CONNECT_STORAGE_KEY")
+                .map_err(|_| "missing Google Connect operator storage key")?,
+        );
+        let key = decode_storage_key(&raw)?;
+        let store = storage
+            .open_google_grants(&key)
+            .await
+            .map_err(|_| "Google Connect store unavailable or operator key did not authenticate")?;
+        slot.set(store)
+            .map_err(|_| "Google Connect store already initialized")
+    }
+
+    pub(crate) fn spawn_maintenance(self: &Arc<Self>, storage: Arc<dyn FlowRepository>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
+            if let Some(connect) = weak.upgrade() {
+                if let Err(reason) = connect.initialize_durable(storage.as_ref()).await {
+                    tracing::warn!(reason, "Durable Google Connect remains disabled");
+                }
+            }
+            drop(storage);
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 let Some(connect) = weak.upgrade() else {
                     break;
                 };
                 connect.entries().prune(Instant::now());
+                if let GrantMode::Durable(slot) = &connect.grant_mode {
+                    if let Some(store) = slot.get() {
+                        let _ = store.prune().await;
+                    }
+                }
             }
         });
     }
@@ -267,6 +386,9 @@ impl GoogleConnect {
     }
 
     fn start(&self, session: Session, capability: Capability) -> Result<Url, ApiError> {
+        if !self.grant_mode.ready() {
+            return Err(durable_unavailable());
+        }
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (url, nonce) = self
             .client
@@ -339,12 +461,7 @@ impl GoogleConnect {
         let token = response.access_token();
         if !permitted
             || response.token_type() != &BasicTokenType::Bearer
-            || token.secret().is_empty()
-            || token.secret().len() > 4096
-            || !token
-                .secret()
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+            || !valid_online_token(token.secret())
         {
             return Err(ExchangeError);
         }
@@ -354,6 +471,27 @@ impl GoogleConnect {
             .ok_or(ExchangeError)?
             .min(MAX_GRANT_AGE);
         let now = Instant::now();
+        let id = Uuid::new_v4();
+        let ExpiresAt { timestamp, epoch } = ExpiresAt::new(valid_for);
+        if let GrantMode::Durable(slot) = &self.grant_mode {
+            let store = slot.get().ok_or(ExchangeError)?;
+            let metadata = GoogleGrantMetadata {
+                id,
+                scope: pending.capability.durable(),
+                expires_epoch: epoch,
+            };
+            // Only the exact-scope online access token enters the dedicated store.
+            // Nothing can inherit a refresh token or replace a previous connection.
+            return if store
+                .insert(pending.session.owner, &metadata, token.secret())
+                .await
+                .map_err(|_| ExchangeError)?
+            {
+                Ok(())
+            } else {
+                Err(ExchangeError)
+            };
+        }
         let mut entries = self.entries();
         entries.prune(now);
         if entries.grants.len() >= MAX_GRANTS_GLOBAL
@@ -367,7 +505,6 @@ impl GoogleConnect {
             return Err(ExchangeError);
         }
 
-        let id = Uuid::new_v4();
         // The response (including any unrequested refresh token) is dropped here.
         entries.grants.insert(
             id,
@@ -375,8 +512,7 @@ impl GoogleConnect {
                 metadata: ConnectionSummary {
                     id,
                     capability: pending.capability,
-                    expires_at: chrono::Utc::now()
-                        + chrono::Duration::seconds(valid_for.as_secs() as i64),
+                    expires_at: timestamp,
                 },
                 owner: pending.session.owner,
                 expires: now + valid_for,
@@ -386,7 +522,26 @@ impl GoogleConnect {
         Ok(())
     }
 
-    fn list(&self, owner: Uuid) -> Vec<ConnectionSummary> {
+    async fn list(&self, owner: Uuid) -> Result<Vec<ConnectionSummary>, ApiError> {
+        if let GrantMode::Durable(slot) = &self.grant_mode {
+            let store = slot.get().ok_or_else(durable_unavailable)?;
+            return store
+                .list(owner)
+                .await
+                .map_err(|_| durable_unavailable())?
+                .into_iter()
+                .filter(|entry| entry.expires_epoch > chrono::Utc::now().timestamp())
+                .map(|entry| {
+                    let expires_at = chrono::DateTime::from_timestamp(entry.expires_epoch, 0)
+                        .ok_or_else(durable_unavailable)?;
+                    Ok(ConnectionSummary {
+                        id: entry.id,
+                        capability: Capability::from_durable(entry.scope),
+                        expires_at,
+                    })
+                })
+                .collect();
+        }
         let mut entries = self.entries();
         entries.prune(Instant::now());
         let mut results: Vec<_> = entries
@@ -396,10 +551,18 @@ impl GoogleConnect {
             .map(|grant| grant.metadata.clone())
             .collect();
         results.sort_by_key(|entry| (entry.expires_at, entry.id));
-        results
+        Ok(results)
     }
 
-    fn drop_owned(&self, owner: Uuid, id: Uuid) -> bool {
+    async fn drop_owned(&self, owner: Uuid, id: Uuid) -> Result<bool, ApiError> {
+        if let GrantMode::Durable(slot) = &self.grant_mode {
+            return slot
+                .get()
+                .ok_or_else(durable_unavailable)?
+                .remove(owner, id)
+                .await
+                .map_err(|_| durable_unavailable());
+        }
         let mut entries = self.entries();
         entries.prune(Instant::now());
         if entries
@@ -407,12 +570,20 @@ impl GoogleConnect {
             .get(&id)
             .is_some_and(|grant| grant.owner == owner)
         {
-            return entries.grants.remove(&id).is_some();
+            return Ok(entries.grants.remove(&id).is_some());
         }
-        false
+        Ok(false)
     }
 
-    fn bind_token(&self, owner: Uuid, id: Uuid, capability: Capability) -> Option<String> {
+    async fn bind_token(&self, owner: Uuid, id: Uuid, capability: Capability) -> Option<String> {
+        if let GrantMode::Durable(slot) = &self.grant_mode {
+            return slot
+                .get()?
+                .resolve(owner, id, capability.durable())
+                .await
+                .ok()
+                .flatten();
+        }
         let mut entries = self.entries();
         entries.prune(Instant::now());
         let grant = entries.grants.get(&id)?;
@@ -496,7 +667,7 @@ pub(crate) fn has_bound_reference(flow: &Flow) -> bool {
 
 /// The editable canvas and published deployment never contain resolved Google tokens.
 /// This binding is called only on the temporary graph for an authenticated manual Start.
-pub(crate) fn bind_manual(
+pub(crate) async fn bind_manual(
     flow: &mut Flow,
     owner: Uuid,
     google: Option<&GoogleConnect>,
@@ -526,8 +697,15 @@ pub(crate) fn bind_manual(
         else {
             continue;
         };
-        let token = Uuid::parse_str(reference).ok().and_then(|id| google?.bind_token(owner, id, capability))
-            .ok_or_else(|| ApiError::bad_request("Google connection unavailable, expired or scoped to a different connector; connect again"))?;
+        let unavailable = || {
+            ApiError::bad_request("Google connection unavailable, expired or scoped to a different connector; connect again")
+        };
+        let manager = google.ok_or_else(unavailable)?;
+        let id = Uuid::parse_str(reference).map_err(|_| unavailable())?;
+        let token = manager
+            .bind_token(owner, id, capability)
+            .await
+            .ok_or_else(unavailable)?;
         config.insert("token".into(), Value::String(token));
     }
     Ok(())
@@ -592,19 +770,25 @@ fn require_origin(connect: &GoogleConnect, headers: &HeaderMap) -> Result<(), Ap
 }
 
 fn enabled(state: &AppState) -> Result<&GoogleConnect, ApiError> {
-    state.google_connect.as_deref().ok_or(ApiError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        message: "Google Connect is not enabled".into(),
-    })
+    state
+        .google_connect
+        .as_deref()
+        .filter(|connect| connect.grant_mode.ready())
+        .ok_or(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "Google Connect is not enabled".into(),
+        })
 }
 
 async fn list_connections(
     State(state): State<Arc<AppState>>,
     Extension(claims): Extension<Claims>,
-) -> Json<Value> {
+) -> Result<Json<Value>, ApiError> {
     match &state.google_connect {
-        Some(connect) => Json(json!({"enabled":true,"connections":connect.list(claims.sub)})),
-        None => Json(json!({"enabled":false,"connections":[]})),
+        Some(connect) if connect.grant_mode.ready() => Ok(Json(json!({
+            "enabled":true, "storage":connect.grant_mode.name(), "connections":connect.list(claims.sub).await?,
+        }))),
+        _ => Ok(Json(json!({"enabled":false,"connections":[]}))),
     }
 }
 
@@ -677,7 +861,7 @@ async fn disconnect(
     let connect = enabled(&state)?;
     require_origin(connect, &headers)?;
     browser_session(&claims, &headers)?;
-    if connect.drop_owned(claims.sub, id) {
+    if connect.drop_owned(claims.sub, id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::not_found("Google connection not found"))

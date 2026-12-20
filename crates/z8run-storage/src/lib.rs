@@ -5,6 +5,7 @@
 //! transparent to the rest of the system.
 
 pub mod credential_vault;
+pub mod google_grants;
 pub mod interval_schedules;
 pub mod job_queue;
 pub mod migration;

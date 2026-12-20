@@ -74,13 +74,33 @@ function compileFixedProjection(expression, description) {
   return { mappings, passThrough: false };
 }
 
-function convertFieldProjection(node) {
+function convertRawEditFields(node, method) {
   const p = node.parameters;
   if (node.typeVersion !== 3.5 || !only(p, ["mode", "jsonOutput", "includeOtherFields", "options"])
       || !(p.includeOtherFields === undefined || p.includeOtherFields === false) || !empty(p.options)) {
-    fail("Edit Fields JSON mode supports only 1–8 fixed body fields on version 3.5, with no extra options or retained fields.");
+    fail("Edit Fields JSON mode requires version 3.5, a literal object or 1–8 fixed body fields, and no extra options or retained fields.");
   }
-  return compileFixedProjection(p.jsonOutput, "Edit Fields JSON mode");
+  if (typeof p.jsonOutput !== "string" || p.jsonOutput.length > 16384) {
+    fail("Edit Fields JSON output must be JSON text of at most 16384 characters.");
+  }
+  if (p.jsonOutput.startsWith("=")) {
+    if (method !== "POST") fail("The fixed body field projection requires a POST webhook.");
+    return projectionNode(compileFixedProjection(p.jsonOutput, "Edit Fields JSON mode"));
+  }
+
+  let body;
+  try { body = JSON.parse(p.jsonOutput, (key, value) => {
+    if (jsReservedKeys.includes(key)) fail("Edit Fields JSON contains an unsupported key.");
+    if (typeof value === "number" && !Number.isFinite(value)) fail("Edit Fields JSON requires finite numbers.");
+    return value;
+  }); } catch {
+    fail("Edit Fields requires a valid literal JSON object with finite numbers and no reserved keys.");
+  }
+  if (!isObject(body) || !Object.keys(body).every((key) => /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(key))) {
+    fail("Edit Fields requires a literal JSON object with simple top-level field names.");
+  }
+  validateStatic(body, "Edit Fields JSON");
+  return { type: "function", icon: "Code", config: { outputValue: body }, outputs: [output] };
 }
 
 function projectionNode(config) {
@@ -207,8 +227,7 @@ export function convertN8nExport(workflow) {
       fail("Edit Fields must feed a response using First Incoming Item.");
     }
     if (set.parameters.mode === "raw") {
-      if (wp.httpMethod !== "POST") fail("The fixed body field projection requires a POST webhook.");
-      transform = projectionNode(convertFieldProjection(set));
+      transform = convertRawEditFields(set, wp.httpMethod);
     } else {
       transform = { type: "function", icon: "Code",
         config: { outputValue: convertEditFields(set) }, outputs: [output] };

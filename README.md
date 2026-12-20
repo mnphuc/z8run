@@ -240,6 +240,10 @@ authentication-header masking are outside the supported subset:
   supports fixed scalar assignments to unique, simple top-level names.
   It replaces the input; expressions, preserved input fields, type coercion,
   custom options, and branches are rejected, not silently dropped.
+- Edit Fields 3.5 **JSON** mode also accepts a literal JSON object with simple
+  top-level keys and nested JSON values. It replaces the input, preserving
+  arrays, nulls, and empty strings; dotted top-level paths, non-finite
+  numbers, expressions, and retained fields are not supported.
 - A POST webhook → Edit Fields 3.5 **JSON** mode → **First Incoming Item**
   can select up to eight body fields into unique flat keys. Each entry uses
   a fixed lookup and an explicit null fallback, for example
@@ -266,6 +270,7 @@ authentication-header masking are outside the supported subset:
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-static-json.json > static-json.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json

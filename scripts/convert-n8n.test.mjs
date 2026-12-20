@@ -67,6 +67,49 @@ test("converts fixed Edit Fields and preserves JSON types and response status", 
   }
 });
 
+const rawLiteralFixture = new URL("./fixtures/n8n-webhook-static-json.json", import.meta.url);
+const rawLiteralExample = () => JSON.parse(readFileSync(rawLiteralFixture, "utf8"));
+
+test("imports Edit Fields JSON literals through both supported response modes", () => {
+  for (const lastNode of [false, true]) {
+    const w = rawLiteralExample();
+    if (lastNode) {
+      w.nodes.pop();
+      delete w.connections["Edit Fields"];
+      w.nodes[0].parameters.httpMethod = "GET";
+      w.nodes[0].parameters.responseMode = "lastNode";
+    }
+    const { canvas_nodes: [hook, body, response] } = convertN8nExport(w).flow;
+    assert.equal(hook.data.config.method, lastNode ? "GET" : "POST");
+    assert.equal(body.data.type, "function");
+    assert.deepEqual(body.data.config.outputValue, {
+      order: { lines: [{ sku: "A-1", quantity: 2 }], paid: false },
+      tags: ["việt", 0], note: null, message: "",
+    });
+    assert.equal(response.data.config.statusCode, lastNode ? 200 : 202);
+  }
+});
+
+test("rejects raw Edit Fields JSON shapes that are not safe literal objects", () => {
+  const cases = [
+    ['[{}]', /literal JSON object/],
+    ['null', /literal JSON object/],
+    ['{"order.id": 1}', /simple top-level/],
+    ['{"a[0]": 1}', /simple top-level/],
+    ['{"nested":{"__proto__":{"unexpected":true}}}', /reserved keys/],
+    ['{"total":1e999}', /finite numbers/],
+    ['{"total":"={{ $json.body.total }}"}', /expression/],
+    ['{"nested":["vault:synthetic"]}', /vault reference/],
+    ['{"x":"' + "1".repeat(16384) + '"}', /at most 16384/],
+    ['{"invalid":}', /valid literal JSON/],
+  ];
+  for (const [jsonOutput, message] of cases) {
+    const w = rawLiteralExample();
+    w.nodes[1].parameters.jsonOutput = jsonOutput;
+    assert.throws(() => convertN8nExport(w), message);
+  }
+});
+
 test("rejects Edit Fields semantics that cannot be preserved", () => {
   const assignments = (w) => w.nodes[1].parameters.assignments.assignments;
   const cases = [
@@ -332,7 +375,7 @@ test("direct JSON response rejects expression evaluation, version changes, and s
 
 test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [nestedProjectionFixture, nestedProjectionExample], [directProjectionFixture, directProjectionExample], [lastNodeFixture, lastNodeExample], [lastProjectionFixture, lastProjectionExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [rawLiteralFixture, rawLiteralExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [nestedProjectionFixture, nestedProjectionExample], [directProjectionFixture, directProjectionExample], [lastNodeFixture, lastNodeExample], [lastProjectionFixture, lastProjectionExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

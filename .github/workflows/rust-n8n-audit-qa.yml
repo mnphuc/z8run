@@ -1,0 +1,86 @@
+name: Native n8n audit QA
+
+on:
+  push:
+    branches: ["dot/rust-n8n-audit-qa"]
+    paths: [".github/workflows/rust-n8n-audit-qa.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  audit-module:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Print any rustfmt-only differences
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustfmt --edition 2021 bins/z8run-cli/src/n8n_audit.rs
+          git diff -- bins/z8run-cli/src/n8n_audit.rs
+      - name: Test exact audit module and synthetic Rust CLI without Node
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$PWD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/src"
+          cp bins/z8run-cli/src/n8n_audit.rs "$work/src/"
+          cat > "$work/Cargo.toml" <<'SPEC'
+          [package]
+          name = "z8run-n8n-audit-qa"
+          version = "0.0.0"
+          edition = "2021"
+          [dependencies]
+          serde_json = "=1.0.157"
+          anyhow = "=1.0.104"
+          SPEC
+          cat > "$work/src/main.rs" <<'RS'
+          use std::path::PathBuf;
+
+          mod n8n_audit;
+
+          fn main() {
+              let input = PathBuf::from(std::env::args_os().nth(1).expect("input path"));
+              match n8n_audit::read_and_audit_n8n_export(&input) {
+                  Ok(report) => println!("{}", serde_json::to_string(&report).unwrap()),
+                  Err(err) => {
+                      eprintln!("{err}");
+                      std::process::exit(2);
+                  }
+              }
+          }
+          RS
+          cargo test --manifest-path "$work/Cargo.toml"
+          cargo clippy --manifest-path "$work/Cargo.toml" --all-targets -- -D warnings
+          cargo build --manifest-path "$work/Cargo.toml"
+          native="$work/target/debug/z8run-n8n-audit-qa"
+          n=0
+          for fixture in "$repo"/scripts/fixtures/n8n-*.json; do
+            PATH=/usr/nonexistent "$native" "$fixture" > "$work/native.json"
+            node "$repo/scripts/audit-n8n.mjs" "$fixture" > "$work/legacy.json"
+            node -e 'let fs=require("node:fs");require("node:assert/strict").deepEqual(...process.argv.slice(1).map(p=>JSON.parse(fs.readFileSync(p))))' "$work/native.json" "$work/legacy.json"
+            n=$((n + 1))
+          done
+          test "$n" -ge 8
+          printf 'Native audit matches old Node auditor on %s local fixtures under a Node-free PATH.\n' "$n"
+          printf '\357\273\277{"nodes":[{"type":"n8n-nodes-base.webhook"}],"connections":{}}\n' > "$work/bom.json"
+          PATH=/usr/nonexistent "$native" "$work/bom.json" > "$work/native.json"
+          printf 'sensitive-non-json' > "$work/bad.json"
+          ret=0
+          PATH=/usr/nonexistent "$native" "$work/bad.json" > "$work/out.txt" 2> "$work/err.txt" || ret=$?
+          test "$ret" = 2
+          test ! -s "$work/out.txt"
+          grep -Fx 'Cannot read a valid JSON export.' "$work/err.txt"

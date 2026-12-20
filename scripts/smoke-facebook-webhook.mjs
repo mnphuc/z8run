@@ -68,7 +68,7 @@ try {
 
   async function imported(cookie, overrides = {}) {
     const canvas = convertN8nExport(fixture);
-    const webhook = canvas.canvas_nodes.find(({ data }) => data.type === "webhook" || data.type === "webhook-trigger");
+    const webhook = canvas.flow.canvas_nodes.find(({ data }) => data.type === "webhook" || data.type === "webhook-trigger");
     assert.ok(webhook);
     Object.assign(webhook.data.config, {
       path: "/facebook-example",

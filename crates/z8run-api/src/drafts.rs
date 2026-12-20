@@ -496,7 +496,8 @@ pub(crate) async fn generate_draft(
     };
     let _slot = state.draft_slots.try_acquire().map_err(|_| ApiError {
         status: StatusCode::TOO_MANY_REQUESTS,
-        message: "This server is busy generating AI drafts. Try again when a preview finishes.".into(),
+        message: "This server is busy generating AI drafts. Try again when a preview finishes."
+            .into(),
     })?;
     let response = model
         .propose(&body.instruction, shape)
@@ -549,23 +550,37 @@ pub(crate) async fn apply_draft(
 ) -> Result<Json<Value>, ApiError> {
     let mut saved = state.storage.get_flow_for_user(id, claims.sub).await?;
     if !body.confirmed || body.review_id != review_id(id, &body.proposal) {
-        return Err(ApiError::bad_request("Explicit confirmation and the matching reviewed proposal are required"));
+        return Err(ApiError::bad_request(
+            "Explicit confirmation and the matching reviewed proposal are required",
+        ));
     }
     let candidate = preview(&saved, body.proposal)?;
     let expected = saved.updated_at;
     for key in ["canvas_nodes", "canvas_edges"] {
-        saved.metadata.positions.insert(key.to_string(), candidate[key].clone());
+        saved
+            .metadata
+            .positions
+            .insert(key.to_string(), candidate[key].clone());
     }
     if crate::error_workflow::opted_in(&saved) && !crate::error_workflow::eligible(&saved) {
-        return Err(ApiError::bad_request("The reviewed canvas does not meet the error workflow requirements"));
+        return Err(ApiError::bad_request(
+            "The reviewed canvas does not meet the error workflow requirements",
+        ));
     }
     saved.updated_at = chrono::Utc::now().max(expected + chrono::Duration::microseconds(1));
-    if !state.storage.save_reviewed_canvas(&saved, claims.sub, expected).await? {
-        return Err(ApiError::conflict("Saved workflow changed; review a new draft"));
+    if !state
+        .storage
+        .save_reviewed_canvas(&saved, claims.sub, expected)
+        .await?
+    {
+        return Err(ApiError::conflict(
+            "Saved workflow changed; review a new draft",
+        ));
     }
-    Ok(Json(json!({"id":id,"updated_at":saved.updated_at.to_rfc3339(),"status":"saved","published":false})))
+    Ok(Json(
+        json!({"id":id,"updated_at":saved.updated_at.to_rfc3339(),"status":"saved","published":false}),
+    ))
 }
-
 
 #[cfg(test)]
 mod strict_operation_tests {

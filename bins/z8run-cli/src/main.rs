@@ -469,24 +469,36 @@ async fn cmd_serve(
     // PostgreSQL queue-linked history is reconciled by the database lease
     // sweeper, not by starting or restarting an API process.
     if queue_mode != ManualQueueMode::Worker {
-        match executions.interrupt_running(
-            chrono::Utc::now(),
-            "Interrupted: the server stopped while this run was in progress",
-        ).await {
+        match executions
+            .interrupt_running(
+                chrono::Utc::now(),
+                "Interrupted: the server stopped while this run was in progress",
+            )
+            .await
+        {
             Ok(0) => {}
-            Ok(n) => tracing::warn!(executions = n, "Closed runs interrupted by a previous shutdown"),
+            Ok(n) => tracing::warn!(
+                executions = n,
+                "Closed runs interrupted by a previous shutdown"
+            ),
             Err(e) => tracing::warn!(error = %e, "Could not reconcile interrupted runs"),
         }
     }
 
-    let state = z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
-    let state = if queue_mode != ManualQueueMode::Disabled { state.with_job_queue(jobs) } else { state };
+    let state =
+        z8run_api::state::AppState::new(storage, user_storage, executions, vault, jwt_secret, port);
+    let state = if queue_mode != ManualQueueMode::Disabled {
+        state.with_job_queue(jobs)
+    } else {
+        state
+    };
     let state = if queue_mode == ManualQueueMode::Worker {
         state
-    } else if let Some(model) = z8run_api::draft_model::configured_from_env()
-        .map_err(anyhow::Error::msg)? {
-        let limit = z8run_api::draft_model::DraftConcurrency::from_env()
-            .map_err(anyhow::Error::msg)?;
+    } else if let Some(model) =
+        z8run_api::draft_model::configured_from_env().map_err(anyhow::Error::msg)?
+    {
+        let limit =
+            z8run_api::draft_model::DraftConcurrency::from_env().map_err(anyhow::Error::msg)?;
         state.with_draft_model(model).with_draft_concurrency(limit)
     } else {
         state
@@ -651,7 +663,10 @@ async fn cmd_validate(file: &str) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(file)?;
     let mut flow: z8run_core::Flow = serde_json::from_str(&content)?;
     let mut ids = std::collections::HashSet::new();
-    anyhow::ensure!(flow.nodes.iter().all(|node| ids.insert(node.id)), "Duplicate node ID");
+    anyhow::ensure!(
+        flow.nodes.iter().all(|node| ids.insert(node.id)),
+        "Duplicate node ID"
+    );
     for edge in std::mem::take(&mut flow.edges) {
         flow.connect(edge.from_node, edge.from_port, edge.to_node, edge.to_port)?;
     }

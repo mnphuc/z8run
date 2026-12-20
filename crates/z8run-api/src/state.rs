@@ -87,7 +87,9 @@ impl AppState {
             job_queue: None,
             google_connect,
             draft_model: None,
-            draft_slots: tokio::sync::Semaphore::new(crate::draft_model::DraftConcurrency::default().limit()),
+            draft_slots: tokio::sync::Semaphore::new(
+                crate::draft_model::DraftConcurrency::default().limit(),
+            ),
             job_worker_started: AtomicBool::new(false),
             vault,
             jwt_secret,

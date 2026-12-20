@@ -223,7 +223,11 @@ async fn queue_claim_and_expiry_are_fenced() {
     let next = jobs.enqueue(flow.id, owner, "v1").await.unwrap().unwrap();
     let (a, b) = tokio::join!(jobs.claim(), jobs.claim());
     let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
-    assert_eq!(claims.len(), 1, "different jobs for one flow may not overlap");
+    assert_eq!(
+        claims.len(),
+        1,
+        "different jobs for one flow may not overlap"
+    );
     let claim = &claims[0];
     // SKIP LOCKED can choose either pending ID when claims contend.
     assert!(claim.id == job.id || claim.id == next.id);
@@ -231,8 +235,13 @@ async fn queue_claim_and_expiry_are_fenced() {
     assert!(jobs.renew(claim).await.unwrap());
     let trace = Uuid::parse_str(&claim.id).unwrap();
     let execution = pg.record_start(flow.id, trace, true).await.unwrap();
-    pg.record_completion(execution, "completed", 1, None).await.unwrap();
-    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "running");
+    pg.record_completion(execution, "completed", 1, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        pg.get_history(flow.id, 1).await.unwrap()[0].status,
+        "running"
+    );
 
     sqlx::query("UPDATE workflow_jobs SET lease_until_ms = 0 WHERE id = $1")
         .bind(&claim.id)
@@ -243,15 +252,30 @@ async fn queue_claim_and_expiry_are_fenced() {
     assert_eq!(jobs.interrupt_expired().await.unwrap(), 1);
     assert!(!jobs.finish(claim, JobOutcome::Completed).await.unwrap());
     assert!(!jobs.renew(claim).await.unwrap());
-    assert_eq!(jobs.get_owned(trace, owner).await.unwrap().unwrap().state, "interrupted");
-    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "stopped");
+    assert_eq!(
+        jobs.get_owned(trace, owner).await.unwrap().unwrap().state,
+        "interrupted"
+    );
+    assert_eq!(
+        pg.get_history(flow.id, 1).await.unwrap()[0].status,
+        "stopped"
+    );
 
     let remaining = jobs.claim().await.unwrap().unwrap();
-    assert_ne!(claim.id, remaining.id, "interrupted jobs are never replayed");
-    assert!(jobs.finish(&remaining, JobOutcome::Completed).await.unwrap());
+    assert_ne!(
+        claim.id, remaining.id,
+        "interrupted jobs are never replayed"
+    );
+    assert!(jobs
+        .finish(&remaining, JobOutcome::Completed)
+        .await
+        .unwrap());
     let trace = Uuid::parse_str(&remaining.id).unwrap();
     // A delayed event recorder cannot resurrect a finished job.
     pg.record_start(flow.id, trace, true).await.unwrap();
-    assert_eq!(pg.get_history(flow.id, 1).await.unwrap()[0].status, "completed");
+    assert_eq!(
+        pg.get_history(flow.id, 1).await.unwrap()[0].status,
+        "completed"
+    );
     assert!(jobs.claim().await.unwrap().is_none());
 }

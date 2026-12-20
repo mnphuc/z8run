@@ -92,7 +92,10 @@ impl FlowRepository for SqliteStorage {
     }
 
     async fn save_reviewed_canvas(
-        &self, flow: &Flow, owner: Uuid, expected: chrono::DateTime<chrono::Utc>,
+        &self,
+        flow: &Flow,
+        owner: Uuid,
+        expected: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, StorageError> {
         let data = serde_json::to_string(flow)
             .map_err(|error| StorageError::Serialization(error.to_string()))?;

@@ -86,7 +86,10 @@ impl FlowRepository for PgStorage {
     }
 
     async fn save_reviewed_canvas(
-        &self, flow: &Flow, owner: Uuid, expected: chrono::DateTime<chrono::Utc>,
+        &self,
+        flow: &Flow,
+        owner: Uuid,
+        expected: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, StorageError> {
         let data = serde_json::to_value(flow)
             .map_err(|error| StorageError::Serialization(error.to_string()))?;
@@ -402,12 +405,11 @@ impl ExecutionRepository for PgStorage {
         // delayed until after a worker released its lease, insert the existing
         // terminal state instead of resurrecting a "running" execution.
         let mut tx = self.pool.begin().await?;
-        let job_state: Option<String> = sqlx::query_scalar(
-            "SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE",
-        )
-        .bind(&trace_id_str)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let job_state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM workflow_jobs WHERE id = $1 FOR UPDATE")
+                .bind(&trace_id_str)
+                .fetch_optional(&mut *tx)
+                .await?;
         let (status, error) = match job_state.as_deref() {
             Some("completed") => ("completed", None),
             Some("failed") => ("error", Some("Queued workflow failed")),

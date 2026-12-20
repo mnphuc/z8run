@@ -14,7 +14,9 @@ pub trait FlowRepository: Send + Sync {
         &self,
         _key: &[u8; 32],
     ) -> Result<crate::google_grants::GoogleGrantStore, StorageError> {
-        Err(StorageError::Database("Google Connect persistence is unavailable on this backend".into()))
+        Err(StorageError::Database(
+            "Google Connect persistence is unavailable on this backend".into(),
+        ))
     }
 
     /// Saves a flow (creates or updates).
@@ -22,7 +24,10 @@ pub trait FlowRepository: Send + Sync {
 
     /// Replace the saved canvas only while owner and serialized revision still match.
     async fn save_reviewed_canvas(
-        &self, flow: &Flow, owner: Uuid, expected: chrono::DateTime<chrono::Utc>,
+        &self,
+        flow: &Flow,
+        owner: Uuid,
+        expected: chrono::DateTime<chrono::Utc>,
     ) -> Result<bool, StorageError>;
 
     /// Gets a flow by ID.

@@ -475,8 +475,13 @@ impl FlowEngine {
     }
 
     /// Execute an input-free manual run with a trace reserved by its caller.
-    pub async fn execute_manual_with_trace_if_idle(&self, flow: Flow, trace: Uuid) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true, None, Some(trace)).await
+    pub async fn execute_manual_with_trace_if_idle(
+        &self,
+        flow: Flow,
+        trace: Uuid,
+    ) -> Z8Result<Uuid> {
+        self.execute_inner(flow, None, true, None, Some(trace))
+            .await
     }
 
     async fn execute_inner(
@@ -762,7 +767,6 @@ impl FlowEngine {
 
                     Ok::<(), Z8Error>(())
                 });
-
             }
 
             // Drain this step before scheduling the next. If any node fails,

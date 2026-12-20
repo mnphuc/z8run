@@ -259,13 +259,20 @@ fn validate_google_sheets_references(data: &serde_json::Value) -> Result<(), Api
         !value.as_str().is_some_and(|text| {
             text.is_empty()
                 || text.strip_prefix("vault:").is_some_and(|name| {
-                    !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+                    !name.trim().is_empty()
+                        && name.len() <= 256
+                        && !name.chars().any(char::is_control)
                 })
         })
-    }) || ["spreadsheetId", "range", "valueRenderOption"].iter().any(|key| {
-        config.get(key).and_then(serde_json::Value::as_str)
-            .is_some_and(|text| text.starts_with("vault:"))
-    }) {
+    }) || ["spreadsheetId", "range", "valueRenderOption"]
+        .iter()
+        .any(|key| {
+            config
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| text.starts_with("vault:"))
+        })
+    {
         return Err(ApiError::bad_request(
             "Google Sheets: use a Vault reference for the token and literal ID and range",
         ));
@@ -659,7 +666,8 @@ async fn start_flow(
             &claims,
             &headers,
             state.google_connect.as_deref(),
-        ).await?;
+        )
+        .await?;
     }
 
     info!(
@@ -710,7 +718,11 @@ async fn start_flow(
         let trace_id = if options.capture_retry_revision {
             crate::pinned_retry::start(&state, exec_flow, claims.sub, &revision).await?
         } else {
-            state.engine.execute(exec_flow).await.map_err(ApiError::from)?
+            state
+                .engine
+                .execute(exec_flow)
+                .await
+                .map_err(ApiError::from)?
         };
         let mut started = serde_json::json!({
             "flow_id": id.to_string(),
@@ -1164,7 +1176,10 @@ async fn get_executions(
             } else {
                 "ready"
             };
-            (record.id.to_string(), serde_json::json!({"revision":revision,"status":status}))
+            (
+                record.id.to_string(),
+                serde_json::json!({"revision":revision,"status":status}),
+            )
         })
         .collect();
     Ok(Json(serde_json::json!({

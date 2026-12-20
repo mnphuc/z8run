@@ -83,13 +83,21 @@ impl ScriptedModel {
 }
 #[async_trait::async_trait]
 impl z8run_api::draft_model::DraftModel for ScriptedModel {
-    async fn propose(&self, instruction: &str, shape: Option<Value>) -> Result<String, z8run_api::draft_model::DraftModelError> {
+    async fn propose(
+        &self,
+        instruction: &str,
+        shape: Option<Value>,
+    ) -> Result<String, z8run_api::draft_model::DraftModelError> {
         self.calls.lock().unwrap().push((instruction.into(), shape));
         if self.hold.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.entered.notify_one();
             self.resume.notified().await;
         }
-        self.responses.lock().unwrap().pop_front().ok_or(z8run_api::draft_model::DraftModelError)
+        self.responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or(z8run_api::draft_model::DraftModelError)
     }
 }
 
@@ -110,15 +118,18 @@ async fn test_app() -> (Router, Arc<AppState>, Arc<ScriptedModel>) {
     // A single shared connection keeps the in-memory database alive.
     let (flows, users, executions, vault) = backends().await;
     let model = Arc::new(ScriptedModel::default());
-    let state = Arc::new(AppState::new(
-        flows,
-        users,
-        executions,
-        vault,
-        "integration-test-jwt-secret".to_string(),
-        0,
-    ).with_draft_model(model.clone())
-        .with_draft_concurrency(z8run_api::draft_model::DraftConcurrency::new(1).unwrap()));
+    let state = Arc::new(
+        AppState::new(
+            flows,
+            users,
+            executions,
+            vault,
+            "integration-test-jwt-secret".to_string(),
+            0,
+        )
+        .with_draft_model(model.clone())
+        .with_draft_concurrency(z8run_api::draft_model::DraftConcurrency::new(1).unwrap()),
+    );
     z8run_core::nodes::register_builtin_nodes(&state.engine).await;
     (build_router(Arc::clone(&state)), state, model)
 }
@@ -314,45 +325,84 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
     let reference = "vault:google-sheets-fixture";
     let fixture_token = "sheets-fixture-token-only";
     assert_eq!(
-        send(app, "POST", "/api/v1/vault", Some(alice),
-            Some(json!({"key":"google-sheets-fixture","value":fixture_token})))
-            .await.0,
+        send(
+            app,
+            "POST",
+            "/api/v1/vault",
+            Some(alice),
+            Some(json!({"key":"google-sheets-fixture","value":fixture_token}))
+        )
+        .await
+        .0,
         StatusCode::OK
     );
     let ranges = "Sheet1!A1:B2\nInputs!C1:C3";
-    let node = |token| json!({"id":"sheets","data":{"type":"google-sheets",
-        "config":{"spreadsheetId":"book_123","range":ranges,"token":token}}});
+    let node = |token| {
+        json!({"id":"sheets","data":{"type":"google-sheets",
+        "config":{"spreadsheetId":"book_123","range":ranges,"token":token}}})
+    };
     let id = create_flow(app, alice, vec![node(reference)], vec![]).await;
     let path = format!("/api/v1/flows/{id}");
     assert_eq!(
-        send(app, "PUT", &path, Some(alice),
-            Some(json!({"canvas_nodes":[node(fixture_token)],"canvas_edges":[]}))).await.0,
+        send(
+            app,
+            "PUT",
+            &path,
+            Some(alice),
+            Some(json!({"canvas_nodes":[node(fixture_token)],"canvas_edges":[]}))
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
     let (status, persisted) = send(app, "GET", &path, Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["token"], reference);
-    assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["range"], ranges);
+    assert_eq!(
+        persisted["canvas_nodes"][0]["data"]["config"]["token"],
+        reference
+    );
+    assert_eq!(
+        persisted["canvas_nodes"][0]["data"]["config"]["range"],
+        ranges
+    );
     assert!(!persisted.to_string().contains(fixture_token));
 
     let (status, exported) = send(app, "GET", &format!("{path}/export"), Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["token"], reference);
-    assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["range"], ranges);
+    assert_eq!(
+        exported["flow"]["canvas_nodes"][0]["data"]["config"]["token"],
+        reference
+    );
+    assert_eq!(
+        exported["flow"]["canvas_nodes"][0]["data"]["config"]["range"],
+        ranges
+    );
     assert!(!exported.to_string().contains(fixture_token));
     let (status, imported) = send(
-        app, "POST", "/api/v1/flows/import", Some(alice), Some(exported.clone())
-    ).await;
+        app,
+        "POST",
+        "/api/v1/flows/import",
+        Some(alice),
+        Some(exported.clone()),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(imported["status"], "idle");
     let mut invalid = exported;
     invalid["flow"]["canvas_nodes"][0]["data"]["config"]["token"] = fixture_token.into();
     assert_eq!(
-        send(app, "POST", "/api/v1/flows/import", Some(alice), Some(invalid)).await.0,
+        send(
+            app,
+            "POST",
+            "/api/v1/flows/import",
+            Some(alice),
+            Some(invalid)
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
 }
-
 
 async fn check_pinned_retry_revision(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let owner = state
@@ -1125,40 +1175,89 @@ async fn check_draft_preview_is_read_only(app: &Router, state: &AppState, alice:
         ],
         "edges":[{"source":"same-id","target":"leaf"}]
     });
-    assert_eq!(send(app, "POST", &path, Some(bob), Some(draft.clone())).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(app, "POST", &path, Some(bob), Some(draft.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let (status, preview) = send(app, "POST", &path, Some(alice), Some(draft.clone())).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["requires_review"], true);
-    assert_eq!(preview["changes"], json!({
-        "added_nodes":["leaf"], "updated_nodes":["same-id"], "removed_nodes":["old"],
-        "added_edges":1, "removed_edges":1
-    }));
+    assert_eq!(
+        preview["changes"],
+        json!({
+            "added_nodes":["leaf"], "updated_nodes":["same-id"], "removed_nodes":["old"],
+            "added_edges":1, "removed_edges":1
+        })
+    );
     assert!(!preview.to_string().contains("private-fixture"));
-    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"]["x"], 7);
+    assert_eq!(
+        preview["canvas_nodes"][0]["data"]["config"]["outputValue"]["x"],
+        7
+    );
     let (_, unchanged) = send(app, "GET", &base_path, Some(alice), None).await;
     assert_eq!(unchanged["updated_at"], stored["updated_at"]);
     assert_eq!(unchanged["canvas_nodes"], stored["canvas_nodes"]);
     let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
-    assert!(state.executions.get_history(flow_id, 50).await.unwrap().is_empty());
+    assert!(state
+        .executions
+        .get_history(flow_id, 50)
+        .await
+        .unwrap()
+        .is_empty());
 
-    for edges in [json!([{"source":"same-id","target":"leaf"},{"source":"leaf","target":"same-id"}]),
+    for edges in [
+        json!([{"source":"same-id","target":"leaf"},{"source":"leaf","target":"same-id"}]),
         json!([{"source":"same-id","target":"missing"}]),
-        json!([{"source":"same-id","target":"leaf"},{"source":"same-id","target":"leaf"}])] {
+        json!([{"source":"same-id","target":"leaf"},{"source":"same-id","target":"leaf"}]),
+    ] {
         let mut rejected = draft.clone();
         rejected["edges"] = edges;
-        assert_eq!(send(app, "POST", &path, Some(alice), Some(rejected)).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            send(app, "POST", &path, Some(alice), Some(rejected))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
     }
     let mut network = draft.clone();
     network["nodes"][0]["operation"] = json!({"kind":"http_request","url":"https://example.test"});
-    assert_eq!(send(app, "POST", &path, Some(alice), Some(network)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        send(app, "POST", &path, Some(alice), Some(network)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
     let mut vault = draft.clone();
     vault["nodes"][0]["operation"]["value"] = json!({"bad":["vault:do-not-resolve"]});
-    assert_eq!(send(app, "POST", &path, Some(alice), Some(vault)).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(send(app, "PUT", &base_path, Some(alice), Some(json!({"name":"edited after draft"}))).await.0, StatusCode::OK);
-    assert_eq!(send(app, "POST", &path, Some(alice), Some(draft)).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        send(app, "POST", &path, Some(alice), Some(vault)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            &base_path,
+            Some(alice),
+            Some(json!({"name":"edited after draft"}))
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(app, "POST", &path, Some(alice), Some(draft)).await.0,
+        StatusCode::CONFLICT
+    );
 }
 
-async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedModel, alice: &str, bob: &str) {
+async fn check_model_drafts(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    alice: &str,
+    bob: &str,
+) {
     let flow = create_flow(app, alice, vec![
         json!({"id":"private-id","data":{"type":"function","label":"Old private label","config":{"outputValue":"Private literal"}}}),
     ], vec![]).await;
@@ -1173,16 +1272,32 @@ async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedMode
     });
     let mut denied = request.clone();
     denied["allow_model_request"] = false.into();
-    assert_eq!(send(app, "POST", &endpoint, Some(alice), Some(denied)).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(send(app, "POST", &endpoint, Some(bob), Some(request.clone())).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(app, "POST", &endpoint, Some(alice), Some(denied))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(app, "POST", &endpoint, Some(bob), Some(request.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     assert!(model.calls.lock().unwrap().is_empty());
 
     let draft = json!({"nodes":[{"id":"new","label":"Constant","operation":{"kind":"literal","value":7}}],"edges":[]});
     model.push(draft.clone());
     let (status, preview) = send(app, "POST", &endpoint, Some(alice), Some(request.clone())).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"], 7);
-    assert_eq!(model.calls.lock().unwrap()[0], ("Make a constant output".into(), None));
+    assert_eq!(
+        preview["canvas_nodes"][0]["data"]["config"]["outputValue"],
+        7
+    );
+    assert_eq!(
+        model.calls.lock().unwrap()[0],
+        ("Make a constant output".into(), None)
+    );
     assert_eq!(preview["requires_review"], true);
 
     let mut repair = request.clone();
@@ -1193,25 +1308,63 @@ async fn check_model_drafts(app: &Router, state: &AppState, model: &ScriptedMode
     ],"edges":[{"source":"n1","target":"new-tail"}]}));
     let (status, preview) = send(app, "POST", &endpoint, Some(alice), Some(repair)).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(model.calls.lock().unwrap()[1].1, Some(json!({"nodes":[{"id":"n1","kind":"literal"}],"edges":[]})));
+    assert_eq!(
+        model.calls.lock().unwrap()[1].1,
+        Some(json!({"nodes":[{"id":"n1","kind":"literal"}],"edges":[]}))
+    );
     assert_eq!(preview["canvas_nodes"][0]["id"], "private-id");
-    assert_eq!(preview["canvas_nodes"][0]["data"]["config"]["outputValue"], "Private literal");
+    assert_eq!(
+        preview["canvas_nodes"][0]["data"]["config"]["outputValue"],
+        "Private literal"
+    );
     assert_eq!(preview["canvas_edges"][0]["source"], "private-id");
 
     model.push(json!({"nodes":[{"id":"x","label":"No HTTP","operation":{"kind":"http_request"}}],"edges":[]}));
-    assert_eq!(send(app, "POST", &endpoint, Some(alice), Some(request.clone())).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(send(app, "GET", &base_path, Some(alice), None).await.1["canvas_nodes"], original["canvas_nodes"]);
-    assert!(state.executions.get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50).await.unwrap().is_empty());
+    assert_eq!(
+        send(app, "POST", &endpoint, Some(alice), Some(request.clone()))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(app, "GET", &base_path, Some(alice), None).await.1["canvas_nodes"],
+        original["canvas_nodes"]
+    );
+    assert!(state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50)
+        .await
+        .unwrap()
+        .is_empty());
 
     model.push(draft);
     model.hold.store(true, std::sync::atomic::Ordering::SeqCst);
-    let response = async { send(app, "POST", &endpoint, Some(alice), Some(request)).await.0 };
+    let response = async {
+        send(app, "POST", &endpoint, Some(alice), Some(request))
+            .await
+            .0
+    };
     let edit = async {
         model.entered.notified().await;
-        assert_eq!(send(app, "PUT", &base_path, Some(alice), Some(json!({"name":"Edited during generation"}))).await.0, StatusCode::OK);
+        assert_eq!(
+            send(
+                app,
+                "PUT",
+                &base_path,
+                Some(alice),
+                Some(json!({"name":"Edited during generation"}))
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
         model.resume.notify_one();
     };
-    let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(3), async { tokio::join!(response,edit) }).await.unwrap();
+    let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(response, edit)
+    })
+    .await
+    .unwrap();
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
@@ -1722,15 +1875,9 @@ async fn check_reviewed_ai_array_filter(
     let mut confirmation =
         json!({"confirmed":false,"review_id":preview["review_id"],"proposal":preview["proposal"]});
     assert_eq!(
-        send(
-            app,
-            "POST",
-            &apply,
-            Some(owner),
-            Some(confirmation.clone())
-        )
-        .await
-        .0,
+        send(app, "POST", &apply, Some(owner), Some(confirmation.clone()))
+            .await
+            .0,
         StatusCode::BAD_REQUEST
     );
     confirmation["confirmed"] = json!(true);
@@ -2025,9 +2172,13 @@ async fn check_vietnamese_business_acceptance(
 }
 
 async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
-    let flow = create_flow(app, alice, vec![
-        trigger("hook", "/saved", json!({})), http_out("reply", 201),
-    ], vec![edge("hook", "reply")]).await;
+    let flow = create_flow(
+        app,
+        alice,
+        vec![trigger("hook", "/saved", json!({})), http_out("reply", 201)],
+        vec![edge("hook", "reply")],
+    )
+    .await;
     assert_eq!(deploy(app, alice, &flow).await.0, StatusCode::OK);
     let flow_path = format!("/api/v1/flows/{flow}");
     let (_, saved) = send(app, "GET", &flow_path, Some(alice), None).await;
@@ -2038,25 +2189,57 @@ async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: 
     let apply_path = format!("{flow_path}/drafts/apply");
     let (status, preview) = send(app, "POST", &preview_path, Some(alice), Some(proposal)).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    let mut request = json!({"confirmed":false,"review_id":preview["review_id"],"proposal":preview["proposal"]});
-    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(request.clone())).await.0, StatusCode::BAD_REQUEST);
+    let mut request =
+        json!({"confirmed":false,"review_id":preview["review_id"],"proposal":preview["proposal"]});
+    assert_eq!(
+        send(app, "POST", &apply_path, Some(alice), Some(request.clone()))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
     request["confirmed"] = true.into();
-    assert_eq!(send(app, "POST", &apply_path, Some(bob), Some(request.clone())).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        send(app, "POST", &apply_path, Some(bob), Some(request.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
     let mut altered = request.clone();
     altered["proposal"]["nodes"][0]["operation"]["value"] = 43.into();
-    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(altered)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        send(app, "POST", &apply_path, Some(alice), Some(altered))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 
     let (first, second) = tokio::join!(
         send(app, "POST", &apply_path, Some(alice), Some(request.clone())),
         send(app, "POST", &apply_path, Some(alice), Some(request.clone()))
     );
     let statuses = [first.0, second.0];
-    assert!(statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT), "{first:?} {second:?}");
-    assert_eq!(send(app, "POST", &apply_path, Some(alice), Some(request)).await.0, StatusCode::CONFLICT);
+    assert!(
+        statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT),
+        "{first:?} {second:?}"
+    );
+    assert_eq!(
+        send(app, "POST", &apply_path, Some(alice), Some(request))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
     let (_, current) = send(app, "GET", &flow_path, Some(alice), None).await;
-    assert_eq!(current["canvas_nodes"][0]["data"]["config"]["outputValue"], 42);
+    assert_eq!(
+        current["canvas_nodes"][0]["data"]["config"]["outputValue"],
+        42
+    );
     assert_eq!(current["deployed"], true);
-    assert!(state.executions.get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50).await.unwrap().is_empty());
+    assert!(state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&flow).unwrap(), 50)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(hook(app, &flow, "/saved", None).await, StatusCode::CREATED);
 }
 
@@ -2369,7 +2552,9 @@ async fn check_facebook_pages_vault_routes(app: &Router, state: &AppState, alice
         assert_eq!(configs.len(), 2);
         assert_eq!(configs[0]["token"], fixture_token);
         assert_eq!(configs[1]["token"], reference);
-        assert!(configs.iter().all(|config| config["action"] == "listPublishedPosts" && config["limit"] == 5));
+        assert!(configs
+            .iter()
+            .all(|config| config["action"] == "listPublishedPosts" && config["limit"] == 5));
     }
     state
         .engine

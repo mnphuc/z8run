@@ -37,7 +37,7 @@ jobs:
         run: |
           npm install --prefix .qa-browser --ignore-scripts --no-package-lock --no-audit playwright@1.58.2
           .qa-browser/node_modules/.bin/playwright install --with-deps chromium
-      - name: Exercise dashboard credentials and the signed local webhook
+      - name: Exercise saved dashboard credentials and the signed local webhook
         env:
           Z8_NO_BROWSER: '1'
           NODE_OPTIONS: --dns-result-order=ipv4first

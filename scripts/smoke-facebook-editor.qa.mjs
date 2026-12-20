@@ -42,7 +42,9 @@ try {
     await page.getByRole("button", { name: "Save", exact: true }).first().click();
     const res = await saved;
     assert.ok(res.ok(), "workflow save");
-    return res.request().postDataJSON();
+    const persisted = await page.request.get(res.url());
+    assert.ok(persisted.ok(), "read persisted workflow");
+    return persisted.json();
   };
 
   // Verify a Page token can be created inline and only its reference is saved.

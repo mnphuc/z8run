@@ -1,0 +1,54 @@
+name: Facebook Page actions check
+
+on:
+  push:
+    branches: [dot/facebook-page-actions-ci]
+    paths: [.github/workflows/facebook-page-actions-check.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-tests:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: cef8e5229ce288c3bb8b4575f66b7bf587f4e46f
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Validate Rust formatting
+        run: cargo +1.100.1 fmt --all -- --check
+      - name: Test the workflow engine and loopback Graph integration
+        run: cargo +1.100.1 test --locked -p z8run-core
+      - name: Validate Facebook Vault handling at the API boundary
+        run: cargo +1.100.1 test --locked -p z8run-api facebook_only_allows_vault_references_for_token
+      - name: Check Rust lint
+        run: cargo +1.100.1 clippy --locked -p z8run-core -p z8run-api --all-targets -- -D warnings
+  editor-tests:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: cef8e5229ce288c3bb8b4575f66b7bf587f4e46f
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Test and build the editor
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run check
+          npm run build

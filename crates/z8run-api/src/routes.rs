@@ -1521,7 +1521,7 @@ async fn hook_handler(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": "Missing flow_id"})),
             )
-            .into_response();
+                .into_response();
         }
     };
 
@@ -1532,7 +1532,7 @@ async fn hook_handler(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({"error": format!("Invalid flow_id: {}", flow_id_str)})),
             )
-            .into_response();
+                .into_response();
         }
     };
 
@@ -1571,7 +1571,7 @@ async fn hook_handler(
                     "error": "No matching hook route for this flow, method, and path"
                 })),
             )
-            .into_response();
+                .into_response();
         }
         Err(e) => {
             error!(error = %e, "Failed to look up hook route");
@@ -1579,7 +1579,7 @@ async fn hook_handler(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "Internal error"})),
             )
-            .into_response();
+                .into_response();
         }
     };
     let owner_id = hook.user_id;
@@ -1670,7 +1670,7 @@ async fn hook_handler(
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({"error": "Too many concurrent executions for this flow"})),
         )
-        .into_response();
+            .into_response();
     };
 
     // Build executable flow (vault refs resolved under the flow owner)
@@ -1693,7 +1693,7 @@ async fn hook_handler(
                     serde_json::json!({"error": format!("Failed to compile flow: {}", e.message)}),
                 ),
             )
-            .into_response();
+                .into_response();
         }
     };
 
@@ -1704,7 +1704,8 @@ async fn hook_handler(
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": "Deployed trigger not found"})),
-        ).into_response();
+        )
+            .into_response();
     };
     restrict_to_trigger(&mut exec_flow, trigger_id);
 
@@ -1770,7 +1771,8 @@ async fn hook_handler(
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": format!("Flow execution failed: {}", e)})),
-            ).into_response();
+            )
+                .into_response();
         }
     }
 

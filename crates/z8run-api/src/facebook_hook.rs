@@ -54,7 +54,10 @@ impl<'a> Config<'a> {
         owner: Uuid,
         vault: &dyn CredentialVault,
     ) -> Result<&'q str, Rejection> {
-        let invalid = (StatusCode::FORBIDDEN, "Invalid Facebook verification request");
+        let invalid = (
+            StatusCode::FORBIDDEN,
+            "Invalid Facebook verification request",
+        );
         if query.get("hub.mode").map(String::as_str) != Some("subscribe") {
             return Err(invalid);
         }
@@ -144,8 +147,7 @@ fn text(value: &Value) -> Option<&str> {
 
 fn message_event<'a>(event: &'a Value, page: &str) -> Option<(&'a str, Value)> {
     let message = &event["message"];
-    if event["recipient"]["id"].as_str() != Some(page)
-        || message["is_echo"].as_bool() == Some(true)
+    if event["recipient"]["id"].as_str() != Some(page) || message["is_echo"].as_bool() == Some(true)
     {
         return None;
     }
@@ -292,7 +294,8 @@ mod tests {
         let other = br#"{"object":"page","entry":[{"id":"99","changes":[]}]}"#;
         assert_eq!(events(other, "42").unwrap(), None);
         assert!(events(b"{}", "42").is_err());
-        let batch = json!({"object":"page","entry":[{"id":"42","messaging":vec![Value::Null;1001]}]});
+        let batch =
+            json!({"object":"page","entry":[{"id":"42","messaging":vec![Value::Null;1001]}]});
         assert!(events(&serde_json::to_vec(&batch).unwrap(), "42").is_err());
     }
 }

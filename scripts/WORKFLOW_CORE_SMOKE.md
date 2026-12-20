@@ -1,0 +1,14 @@
+# Workflow core smoke
+
+Run against a build of the current checkout, not a running z8run installation:
+
+```sh
+cargo build --locked -p z8run-cli
+node scripts/smoke-workflow-core.mjs target/debug/z8run
+```
+
+The script starts its own loopback server and uses temporary SQLite data by default. To test PostgreSQL, set `Z8_TEST_POSTGRES_URL` to a **disposable** loopback database with a name ending in `_test`. The server runs normal database migrations and adds synthetic workflow and account records. Do not point this script at a database you want to keep. The workflow does not contact any provider.
+
+The intake flow uses a POST Webhook Trigger, an If/Else checking whether `body.reference` is non-empty, and separate Function and HTTP Out nodes for an HTTP 201 acknowledgment or HTTP 422 validation response. The test asserts the complete JSON response and that saving the canvas does not publish it.
+
+A separate manually started flow fails on a CSV parser input and reports the cause in execution history. After saving a corrected CSV input, the owner can explicitly retry using the current saved revision; a different user cannot. This test does not replay a webhook body or enable automatic retry. The intake's HTTP 422 branch is an intentional response, not a retryable manual failure.

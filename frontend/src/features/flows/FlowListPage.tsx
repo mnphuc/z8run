@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Clock,
   Download,
+  Layers,
   LogOut,
   Play,
   Plus,
@@ -124,6 +125,15 @@ export function FlowListPage() {
             {user && (
               <span className="text-xs text-slate-500">{user.email}</span>
             )}
+            <Link
+              to="/plugins"
+              className="flex items-center gap-2 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+              aria-label="Plugins"
+              title="Plugins"
+            >
+              <Layers size={16} aria-hidden="true" />
+              <span className="hidden text-sm sm:inline">Plugins</span>
+            </Link>
             <Link
               to="/vault"
               className="p-2 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"

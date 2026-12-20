@@ -1,9 +1,10 @@
-//! Compile explicit same-owner subflow calls for manually started workflows.
+//! Compile explicit same-owner subflow calls for manual and published HTTP workflows.
 //! Calls are inlined into one DAG; there is no second independent execution.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 use z8run_core::flow::Flow;
@@ -25,36 +26,127 @@ pub(crate) fn contains_call(flow: &Flow) -> bool {
     flow.nodes.iter().any(|node| node.node_type.0 == CALL)
 }
 
+pub(crate) const PUBLISHED_KEY: &str = "published_subflow_graph_v1";
+const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
+type NodeMap = HashMap<String, Uuid>;
+
+#[derive(Serialize, Deserialize)]
+struct PublishedGraph {
+    graph: Flow,
+    map: NodeMap,
+    children: Vec<Uuid>,
+}
+
 pub(crate) async fn compile_manual(
     stored: &Flow,
     owner: Uuid,
     storage: &dyn FlowRepository,
     vault: &dyn CredentialVault,
-) -> Result<(Flow, HashMap<String, Uuid>), ApiError> {
-    let (mut flow, mut map) = routes::canvas_to_flow(stored, owner, vault).await?;
-    if !contains_call(&flow) {
-        return Ok((flow, map));
-    }
+) -> Result<(Flow, NodeMap), ApiError> {
+    let result = compile(stored, owner, storage, Some(vault), false).await?;
+    Ok((result.graph, result.map))
+}
 
-    let mut context = Expansion {
-        chain: vec![stored.id],
-        remaining_nodes: MAX_NODES,
-        remaining_edges: MAX_EDGES,
-        snapshots: HashMap::new(),
+pub(crate) async fn prepare_publication(
+    stored: &mut Flow,
+    owner: Uuid,
+    storage: &dyn FlowRepository,
+) -> Result<(Flow, NodeMap), ApiError> {
+    let result = compile(stored, owner, storage, None, true).await?;
+    // The deployment is built by the server, never from a client's compiled graph.
+    stored.metadata.positions.remove(PUBLISHED_KEY);
+    if !result.children.is_empty() {
+        let json = serde_json::to_vec(&result)
+            .map_err(|_| ApiError::internal("Could not encode published subflows"))?;
+        if json.len() > MAX_SNAPSHOT_BYTES {
+            return Err(ApiError::bad_request(
+                "Published subflows exceed the snapshot byte limit",
+            ));
+        }
+        stored.metadata.positions.insert(
+            PUBLISHED_KEY.into(),
+            serde_json::from_slice(&json)
+                .map_err(|_| ApiError::internal("Could not encode published subflows"))?,
+        );
+    }
+    Ok((result.graph, result.map))
+}
+
+pub(crate) async fn compile_hook(
+    stored: &Flow,
+    owner: Uuid,
+    storage: &dyn FlowRepository,
+    vault: &dyn CredentialVault,
+) -> Result<(Flow, NodeMap), ApiError> {
+    let Some(value) = stored.metadata.positions.get(PUBLISHED_KEY) else {
+        return routes::canvas_to_flow(stored, owner, vault).await;
     };
-    let calls = inline(stored, &mut flow, owner, storage, vault, &mut context).await?;
-    for id in map.values_mut() {
-        if let Some((entry, _)) = calls.get(id) {
-            *id = *entry;
+    let PublishedGraph {
+        mut graph,
+        map,
+        children,
+    } = serde_json::from_value(value.clone())
+        .map_err(|_| ApiError::bad_request("Invalid published subflow snapshot"))?;
+    if graph.id != stored.id || children.is_empty() || contains_call(&graph) {
+        return Err(ApiError::bad_request("Invalid published subflow snapshot"));
+    }
+    // Read live ownership and opt-in only. Editing a child's saved canvas does
+    // not edit a published parent; disabling or deleting the child stops it.
+    for child in children {
+        let current = storage
+            .get_flow_for_user(child, owner)
+            .await
+            .map_err(|_| ApiError::bad_request("A published subflow is no longer available"))?;
+        if !opted_in(&current) {
+            return Err(ApiError::bad_request(
+                "A published subflow is no longer available",
+            ));
         }
     }
-    Ok((flow, map))
+    for node in &mut graph.nodes {
+        node.config = routes::resolve_vault_refs(node.config.clone(), owner, vault).await;
+    }
+    Ok((graph, map))
+}
+
+async fn compile(
+    stored: &Flow,
+    owner: Uuid,
+    storage: &dyn FlowRepository,
+    vault: Option<&dyn CredentialVault>,
+    hook_root: bool,
+) -> Result<PublishedGraph, ApiError> {
+    let (mut graph, mut map) = routes::canvas_to_flow_with_vault(stored, owner, vault).await?;
+    let mut children = Vec::new();
+    if contains_call(&graph) {
+        let mut context = Expansion {
+            chain: vec![stored.id],
+            remaining_nodes: MAX_NODES,
+            remaining_edges: MAX_EDGES,
+            snapshots: HashMap::new(),
+            hook_root,
+        };
+        let calls = inline(stored, &mut graph, owner, storage, vault, &mut context).await?;
+        for id in map.values_mut() {
+            if let Some((entry, _)) = calls.get(id) {
+                *id = *entry;
+            }
+        }
+        children.extend(context.snapshots.keys().copied());
+        children.sort_unstable();
+    }
+    Ok(PublishedGraph {
+        graph,
+        map,
+        children,
+    })
 }
 
 type Ends = HashMap<Uuid, (Uuid, Uuid)>;
 
 struct Expansion {
     chain: Vec<Uuid>,
+    hook_root: bool,
     remaining_nodes: usize,
     remaining_edges: usize,
     // Within one parent execution, calls to the same workflow always use the
@@ -67,7 +159,7 @@ async fn inline(
     graph: &mut Flow,
     owner: Uuid,
     storage: &dyn FlowRepository,
-    vault: &dyn CredentialVault,
+    vault: Option<&dyn CredentialVault>,
     context: &mut Expansion,
 ) -> Result<Ends, ApiError> {
     if graph.nodes.len() > context.remaining_nodes || graph.edges.len() > context.remaining_edges {
@@ -94,13 +186,15 @@ async fn inline(
             "Subflow graph has invalid node IDs or connections",
         ));
     }
-    if graph
-        .nodes
-        .iter()
-        .any(|node| routes::is_external_trigger(&node.node_type.0))
-    {
+    let root = context.chain.len() == 1;
+    if graph.nodes.iter().any(|node| {
+        let kind = node.node_type.0.as_str();
+        (routes::is_external_trigger(kind)
+            && !(root && context.hook_root && routes::is_hook_trigger(kind)))
+            || (!root && context.hook_root && kind == "http-out")
+    }) {
         return Err(ApiError::bad_request(
-            "Subflow calls and targets cannot have external triggers",
+            "Subflows cannot contain external triggers or send the published HTTP response",
         ));
     }
 
@@ -131,7 +225,7 @@ async fn inline(
                     "Target workflow has not enabled subflow calls",
                 ));
             }
-            let (graph, _) = routes::canvas_to_flow(&child, owner, vault).await?;
+            let (graph, _) = routes::canvas_to_flow_with_vault(&child, owner, vault).await?;
             let snapshot = Arc::new((child, graph));
             context.snapshots.insert(target, Arc::clone(&snapshot));
             snapshot

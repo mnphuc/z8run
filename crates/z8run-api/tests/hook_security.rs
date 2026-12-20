@@ -687,7 +687,13 @@ async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob:
         vec![edge("in", "child")],
     )
     .await;
-    assert_eq!(deploy(app, alice, &public).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(deploy(app, alice, &public).await.0, StatusCode::OK);
+    let caller = create_flow(app, alice, vec![call("cannot-call-hook", &public)], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &public, json!({"accepts_subflow_calls":true})).await,
+        StatusCode::OK
+    );
+    assert_eq!(deploy(app, alice, &caller).await.0, StatusCode::BAD_REQUEST);
     save_canvas(app, alice, &leaf, vec![call("loop", &wrapper)], vec![]).await;
     let (status, body) = deploy(app, alice, &parent).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -695,6 +701,105 @@ async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob:
         .as_str()
         .unwrap()
         .contains("Recursive"));
+}
+
+async fn check_published_subflows(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    let leaf_node = |version: &str| {
+        json!({"id":"copy","data":{
+            "type":"function","config":{"template":{"copied":"{body.item}","version":version}}
+        }})
+    };
+    let call = |target: &str| {
+        json!({"id":"child","data":{
+            "type":"subflow","config":{"workflow_id":target}
+        }})
+    };
+    let leaf = create_flow(app, alice, vec![leaf_node("old")], vec![]).await;
+    let wrapper = create_flow(app, alice, vec![call(&leaf)], vec![]).await;
+    for id in [&leaf, &wrapper] {
+        assert_eq!(
+            configure_errors(app, alice, id, json!({"accepts_subflow_calls":true})).await,
+            StatusCode::OK
+        );
+    }
+    let canvas = |target: &str| {
+        vec![
+            trigger(
+                "in",
+                "/call",
+                json!({"authType":"bearer","authToken":"webhook-test-only"}),
+            ),
+            call(target),
+            http_out("respond", 201),
+        ]
+    };
+    let edges = || vec![edge("in", "child"), edge("child", "respond")];
+    let parent = create_flow(app, alice, canvas(&wrapper), edges()).await;
+    let foreign = create_flow(app, bob, canvas(&wrapper), edges()).await;
+    assert_eq!(deploy(app, bob, &foreign).await.0, StatusCode::NOT_FOUND);
+    let denied = create_flow(app, alice, vec![http_out("child-response", 202)], vec![]).await;
+    assert_eq!(
+        configure_errors(app, alice, &denied, json!({"accepts_subflow_calls":true})).await,
+        StatusCode::OK
+    );
+    let bad_parent = create_flow(app, alice, canvas(&denied), edges()).await;
+    assert_eq!(
+        deploy(app, alice, &bad_parent).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    assert_eq!(deploy(app, alice, &parent).await.0, StatusCode::OK);
+    let path = format!("/hook/{parent}/call");
+    assert_eq!(
+        hook(app, &parent, "/call", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let invoke = || {
+        send(
+            app,
+            "POST",
+            &path,
+            Some("webhook-test-only"),
+            Some(json!({"item":"from-hook"})),
+        )
+    };
+    assert_eq!(
+        invoke().await,
+        (
+            StatusCode::CREATED,
+            json!({"copied":"from-hook","version":"old"})
+        )
+    );
+
+    save_canvas(app, alice, &leaf, vec![leaf_node("new")], vec![]).await;
+    assert_eq!(
+        invoke().await,
+        (
+            StatusCode::CREATED,
+            json!({"copied":"from-hook","version":"old"})
+        )
+    );
+    assert_eq!(deploy(app, alice, &parent).await.0, StatusCode::OK);
+    assert_eq!(
+        invoke().await,
+        (
+            StatusCode::CREATED,
+            json!({"copied":"from-hook","version":"new"})
+        )
+    );
+
+    // Existing deployments honor revocation without importing a new child draft.
+    assert_eq!(
+        configure_errors(app, alice, &leaf, json!({"accepts_subflow_calls":false})).await,
+        StatusCode::OK
+    );
+    assert_eq!(invoke().await.0, StatusCode::BAD_REQUEST);
+    assert!(state
+        .executions
+        .get_history(uuid::Uuid::parse_str(&leaf).unwrap(), 50)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 async fn check_draft_preview_is_read_only(app: &Router, state: &AppState, alice: &str, bob: &str) {
@@ -847,6 +952,7 @@ async fn hook_and_flow_ownership_security() {
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
+    check_published_subflows(&app, &state, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;

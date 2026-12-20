@@ -337,7 +337,7 @@ and receives only event and code plus source flow, execution and trace IDs, not
 request headers, body, raw errors or secrets. Dispatch is best-effort and
 in-process, not a durable queue: a busy or unavailable handler is skipped.
 
-### Call a reusable workflow manually
+### Call a reusable workflow from a manual run or webhook
 
 Enable the target via `PUT /api/v1/flows/{id}` with
 `{"accepts_subflow_calls":true}`. In a caller's canvas, add a node with
@@ -349,9 +349,14 @@ each manual run. Disable the target flag to prevent new calls.
 
 The target is inlined and executes as part of the caller: it receives the
 incoming message and passes its output forward, without a separate execution
-record. Calls from webhooks, scheduled flows, and error handlers are not
-supported yet. Recursion, foreign targets, and expansion beyond four nested
-calls, 256 nodes or 1,024 edges are rejected.
+record. A webhook parent freezes the expanded child graphs when published;
+saved child edits do not affect its URL until the parent is republished.
+Vault references are resolved at invocation, and disabling or deleting any
+referenced child makes further invocations fail before execution. In webhook
+subflows, only the parent may receive a trigger or send the HTTP response.
+Scheduled workflows and error handlers do not support calls yet. Recursion,
+foreign targets, and expansion beyond four nested calls, 256 nodes or
+1,024 edges are rejected. The expanded webhook snapshot is capped at 1 MiB.
 
 ### Durable manual jobs (opt-in)
 

@@ -33,7 +33,8 @@ pub fn api_routes() -> Router<Arc<AppState>> {
         .route("/flows/{id}/start", post(start_flow))
         .route(
             "/flows/{id}/drafts/generate",
-            post(crate::drafts::generate_draft).layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
+            post(crate::drafts::generate_draft)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024)),
         )
         .route(
             "/flows/{id}/drafts/apply",
@@ -41,7 +42,8 @@ pub fn api_routes() -> Router<Arc<AppState>> {
         )
         .route(
             "/flows/{id}/drafts/preview",
-            post(crate::drafts::preview_draft).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+            post(crate::drafts::preview_draft)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
         )
         .route("/flows/{id}/jobs", post(queue_manual_flow))
         .route("/jobs/{id}", get(get_job))
@@ -516,20 +518,26 @@ async fn start_flow(
     axum::Extension(claims): axum::Extension<Claims>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let stored_flow = state
+    let mut stored_flow = state
         .storage
         .get_flow_for_user(id, claims.sub)
         .await
         .map_err(ApiError::from)?;
 
-    // Build an executable Flow from canvas state (returns id_map for frontend feedback)
-    let (exec_flow, id_map) = crate::subflows::compile_manual(
-        &stored_flow,
-        claims.sub,
-        state.storage.as_ref(),
-        state.vault.as_ref(),
-    )
-    .await?;
+    let hook_routes = collect_hook_routes(&stored_flow)?;
+    let has_input_nodes = !hook_routes.is_empty();
+    let (exec_flow, id_map) = if has_input_nodes {
+        crate::subflows::prepare_publication(&mut stored_flow, claims.sub, state.storage.as_ref())
+            .await?
+    } else {
+        crate::subflows::compile_manual(
+            &stored_flow,
+            claims.sub,
+            state.storage.as_ref(),
+            state.vault.as_ref(),
+        )
+        .await?
+    };
 
     info!(
         flow_id = %id,
@@ -537,10 +545,6 @@ async fn start_flow(
         edges = exec_flow.edges.len(),
         "Starting flow execution"
     );
-
-    // Determine the HTTP entry points this flow exposes.
-    let hook_routes = collect_hook_routes(&stored_flow)?;
-    let has_input_nodes = !hook_routes.is_empty();
 
     // Return canvas_id → core UUID mapping so the frontend can
     // correlate engine events back to canvas nodes for visual feedback.
@@ -651,8 +655,12 @@ async fn get_job(
 /// Canvas node types that expose an HTTP hook entry point.
 const HOOK_NODE_TYPES: [&str; 3] = ["http-in", "webhook", "webhook-trigger"];
 
+pub(crate) fn is_hook_trigger(kind: &str) -> bool {
+    HOOK_NODE_TYPES.contains(&kind)
+}
+
 pub(crate) fn is_external_trigger(kind: &str) -> bool {
-    HOOK_NODE_TYPES.contains(&kind) || matches!(kind, "timer" | "cron-trigger" | "mqtt")
+    is_hook_trigger(kind) || matches!(kind, "timer" | "cron-trigger" | "mqtt")
 }
 
 /// Normalizes a configured hook path to the sub-path form used for matching:
@@ -742,7 +750,7 @@ fn hook_route_urls(routes: &[HookRoute], flow_id: Uuid) -> Vec<serde_json::Value
 /// Recursively resolves `"vault:key-name"` references in a JSON value.
 /// Strings starting with `"vault:"` are replaced with the decrypted value
 /// from the credential vault. Other values pass through unchanged.
-async fn resolve_vault_refs(
+pub(crate) async fn resolve_vault_refs(
     value: serde_json::Value,
     user_id: Uuid,
     vault: &dyn CredentialVault,
@@ -784,6 +792,14 @@ pub(crate) async fn canvas_to_flow(
     stored: &Flow,
     user_id: Uuid,
     vault: &dyn CredentialVault,
+) -> Result<(Flow, std::collections::HashMap<String, Uuid>), ApiError> {
+    canvas_to_flow_with_vault(stored, user_id, Some(vault)).await
+}
+
+pub(crate) async fn canvas_to_flow_with_vault(
+    stored: &Flow,
+    user_id: Uuid,
+    vault: Option<&dyn CredentialVault>,
 ) -> Result<(Flow, std::collections::HashMap<String, Uuid>), ApiError> {
     let canvas_nodes = stored
         .metadata
@@ -855,8 +871,11 @@ pub(crate) async fn canvas_to_flow(
 
         // Pass the node config (resolve vault references under the flow owner)
         if let Some(config) = data.get("config") {
-            let resolved = resolve_vault_refs(config.clone(), user_id, vault).await;
-            core_node = core_node.with_config(resolved);
+            let value = match vault {
+                Some(vault) => resolve_vault_refs(config.clone(), user_id, vault).await,
+                None => config.clone(),
+            };
+            core_node = core_node.with_config(value);
         }
 
         id_map.insert(canvas_id, core_node.id);
@@ -1394,8 +1413,13 @@ async fn hook_handler(
     };
 
     // Build executable flow (vault refs resolved under the flow owner)
-    let (mut exec_flow, id_map) = match canvas_to_flow(&snapshot, owner_id, state.vault.as_ref())
-        .await
+    let (mut exec_flow, id_map) = match crate::subflows::compile_hook(
+        &snapshot,
+        owner_id,
+        state.storage.as_ref(),
+        state.vault.as_ref(),
+    )
+    .await
     {
         Ok(result) => result,
         Err(e) => {

@@ -1,0 +1,66 @@
+name: Windows RC without Node.js on PATH
+
+on:
+  push:
+    branches: [dot/windows-rc1-no-node-qa]
+    paths: [.github/workflows/windows-rc1-no-node-qa.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  portable:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: z8run-windows-x86_64
+          run-id: 50617905529
+          github-token: ${{ github.token }}
+          path: archive
+      - name: Start exact release and check API and embedded dashboard without Node
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $PWD 'archive/z8run-windows-x86_64.zip'
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          if ($hash -ne '8fbe8d85e5d820e85ff2783fbbf8864586e2c667c5fb846375dc978fc3eb18e1') {
+            throw 'Unexpected release archive digest'
+          }
+          $scratch = Join-Path $env:RUNNER_TEMP ('z8-native-' + [guid]::NewGuid())
+          New-Item -ItemType Directory $scratch | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $scratch
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          foreach ($tool in @('node', 'nodejs', 'npm', 'npx')) {
+            if (Get-Command $tool -ErrorAction SilentlyContinue) { throw "$tool unexpectedly available on PATH" }
+          }
+          Push-Location $scratch
+          $env:Z8_NO_BROWSER = '1'
+          $env:Z8_DATA_DIR = Join-Path $scratch 'test-data'
+          try {
+            & .\z8run.exe --version
+            if ($LASTEXITCODE -ne 0) { throw 'Version check failed' }
+            $p = Start-Process -FilePath (Join-Path $scratch 'z8run.exe') -ArgumentList @('serve', '--bind', '127.0.0.1', '--port', '17867') -PassThru -RedirectStandardOutput 'server.log' -RedirectStandardError 'server-error.log'
+            $healthy = $false
+            foreach ($i in 1..50) {
+              try {
+                $health = Invoke-WebRequest -Uri 'http://127.0.0.1:17867/api/v1/health' -TimeoutSec 2
+                if ($health.StatusCode -eq 200) { $healthy = $true; break }
+              } catch { Start-Sleep -Milliseconds 300 }
+            }
+            if (-not $healthy) { throw 'API did not become healthy' }
+            $editor = Invoke-WebRequest -Uri 'http://127.0.0.1:17867/' -TimeoutSec 5
+            if ($editor.StatusCode -ne 200 -or $editor.Content -notmatch '<div id="root">') { throw 'Embedded editor missing' }
+            if ($editor.Content -notmatch 'src="(/assets/[^"]+\.js)"') { throw 'Embedded editor JS path missing' }
+            $jsPath = $Matches[1]
+            $asset = Invoke-WebRequest -Uri ('http://127.0.0.1:17867' + $jsPath) -TimeoutSec 5
+            if ($asset.StatusCode -ne 200 -or $asset.RawContentLength -lt 1000) { throw 'Embedded JS failed to load' }
+            'Verified released Windows x64 executable serves its API, HTML and bundled browser JavaScript with no Node/npm on process PATH.'
+          } finally {
+            if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id }
+            Pop-Location
+            Remove-Item -Recurse -Force $scratch
+          }

@@ -258,8 +258,10 @@ authentication-header masking are outside the supported subset:
 - **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
   and **Response Data: First Entry JSON** (the default), also works without a
   separate Respond to Webhook node. The converter adds a z8run response node
-  and preserves a literal HTTP status in the Webhook options. Other response
-  formats and custom options remain unsupported.
+  and preserves a literal HTTP status in the Webhook options. With a POST
+  webhook and Edit Fields 3.5 in **JSON** mode, this also supports the same
+  bounded body projection without a separate response node in n8n. Other
+  response formats and custom options remain unsupported.
 
 ```sh
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
@@ -269,6 +271,7 @@ node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json 
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-direct-projection.json > direct-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-projection.json > last-projection.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:
 node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

@@ -81,6 +81,8 @@ try {
       cases: nestedProjectionCases },
     { file: "n8n-webhook-direct-projection.json", path: "migration-direct-json", httpStatus: 202,
       cases: nestedProjectionCases },
+    { file: "n8n-webhook-last-projection.json", path: "migration-last-json", httpStatus: 202,
+      cases: nestedProjectionCases },
     { file: "n8n-webhook-last-node.json", path: "migration-last-node", httpStatus: 202,
       body: { service: "migration", count: 3, active: false } },
   ];

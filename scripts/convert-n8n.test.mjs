@@ -15,6 +15,8 @@ const multiProjectionFixture = new URL("./fixtures/n8n-webhook-multi-projection.
 const multiProjectionExample = () => JSON.parse(readFileSync(multiProjectionFixture, "utf8"));
 const projectionFixture = new URL("./fixtures/n8n-webhook-projection.json", import.meta.url);
 const lastNodeFixture = new URL("./fixtures/n8n-webhook-last-node.json", import.meta.url);
+const lastProjectionFixture = new URL("./fixtures/n8n-webhook-last-projection.json", import.meta.url);
+const lastProjectionExample = () => JSON.parse(readFileSync(lastProjectionFixture, "utf8"));
 const lastNodeExample = () => JSON.parse(readFileSync(lastNodeFixture, "utf8"));
 const example = () => JSON.parse(readFileSync(fixture, "utf8"));
 const editFieldsExample = () => JSON.parse(readFileSync(editFieldsFixture, "utf8"));
@@ -256,7 +258,6 @@ test("rejects last-node behavior that would change the source webhook's JSON or 
     [(w) => { selector(w).customCode = "={{ 201 }}"; }, /literal response code/],
     [(w) => { selector(w).customCode = 204; }, /permits a body/],
     [(w) => { selector(w).responseCode = 201; }, /literal response code/],
-    [(w) => { w.nodes[1] = projectionExample().nodes[1]; }, /manual assignments/],
     [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained input/],
     [(w) => { w.nodes[1].parameters.assignments.assignments[0].value = "={{ $json.body.secret }}"; }, /expression/],
     [(w) => { w.nodes.push(editFieldsExample().nodes[2]); }, /type\/version/],
@@ -266,6 +267,38 @@ test("rejects last-node behavior that would change the source webhook's JSON or 
     const workflow = lastNodeExample();
     mutate(workflow);
     assert.throws(() => convertN8nExport(workflow), error);
+  }
+});
+
+test("maps last-node JSON body projection to a data-only response pipeline", () => {
+  const source = lastProjectionExample();
+  const { canvas_nodes: nodes, canvas_edges: edges } = convertN8nExport(source).flow;
+  assert.deepEqual(nodes.map((node) => node.data.type), ["webhook-trigger", "mapper", "http-out"]);
+  assert.equal(nodes[0].data.config.path, "/migration-last-json");
+  assert.deepEqual(nodes[1].data.config, convertN8nExport(nestedProjectionExample()).flow.canvas_nodes[1].data.config);
+  assert.equal(nodes[2].data.config.statusCode, 202);
+  assert.deepEqual(edges.map(({ source, target }) => [source, target]),
+    [[nodes[0].id, nodes[1].id], [nodes[1].id, nodes[2].id]]);
+  assert.ok(!JSON.stringify(nodes).includes("$json"));
+
+  delete source.nodes[0].parameters.options;
+  delete source.nodes[0].parameters.responseData;
+  assert.equal(convertN8nExport(source).flow.canvas_nodes[2].data.config.statusCode, 200);
+});
+
+test("last-node body projection does not loosen filter or response requirements", () => {
+  for (const [mutate, error] of [
+    [(w) => { w.nodes[0].parameters.httpMethod = "GET"; }, /requires a POST webhook/],
+    [(w) => { w.nodes[0].parameters.responseData = "allEntries"; }, /First Entry JSON/],
+    [(w) => { w.nodes[0].parameters.options.responseHeaders = {}; }, /no other options/],
+    [(w) => { w.nodes[1].typeVersion = 3.4; }, /version 3.5/],
+    [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained fields/],
+    [(w) => { w.nodes[1].parameters.jsonOutput = '={{ ({ "value": $json.query?.value ?? null }) }}'; }, /fixed body fields/],
+    [(w) => { w.nodes[1].parameters.jsonOutput = '={{ ({ "value": $json.body?.value ?? null, "literal": 7 }) }}'; }, /fixed body fields/],
+  ]) {
+    const source = lastProjectionExample();
+    mutate(source);
+    assert.throws(() => convertN8nExport(source), error);
   }
 });
 
@@ -299,7 +332,7 @@ test("direct JSON response rejects expression evaluation, version changes, and s
 
 test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [nestedProjectionFixture, nestedProjectionExample], [directProjectionFixture, directProjectionExample], [lastNodeFixture, lastNodeExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample], [multiProjectionFixture, multiProjectionExample], [nestedProjectionFixture, nestedProjectionExample], [directProjectionFixture, directProjectionExample], [lastNodeFixture, lastNodeExample], [lastProjectionFixture, lastProjectionExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

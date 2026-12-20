@@ -207,7 +207,6 @@ export function convertN8nExport(workflow) {
       fail("Edit Fields must feed a response using First Incoming Item.");
     }
     if (set.parameters.mode === "raw") {
-      if (lastNode) fail("Last-node Webhook supports only fixed Edit Fields manual assignments.");
       if (wp.httpMethod !== "POST") fail("The fixed body field projection requires a POST webhook.");
       transform = projectionNode(convertFieldProjection(set));
     } else {

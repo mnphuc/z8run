@@ -546,6 +546,18 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
             .execute(&mut *tx)
             .await?;
     }
+    let applied_v11: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 11")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v11.is_none() {
+        for statement in split_statements(crate::interval_schedules::PG_JOBS_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (11, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
 
     Ok(())

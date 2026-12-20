@@ -38,3 +38,20 @@ WebSocket engine result, not just an HTTP success.
 
 Repository tests exercise synthetic model output and local mocks. They do
 not by themselves verify any live provider or account.
+
+
+## Local example: order filter
+
+Create an AI draft with this synthetic prompt: “Start with a JSON text list
+containing orders A001 (paid), A002 (Paid) and A003 (pending). Parse the list,
+keep only orders whose status is exactly 'paid', then return JSON text.”
+Review the proposed steps before saving. Saving changes the editable draft
+without running or publishing it. Start separately to see the resulting list
+containing A001. Use sample values only in instructions sent to a model.
+
+`filter_array_eq` handles at most 256 rows and compares short case-sensitive
+text at a dotted object-field path. Missing, non-string and differently cased
+fields do not match. Non-array or oversized input fails instead of producing
+an output. The operation has no network, tool, code or credential fields.
+The existing opt-in live-provider smoke remains restricted to its separate
+exact three-node fixture; it does not auto-run a provider's filter proposal.

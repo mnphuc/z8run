@@ -41,25 +41,39 @@ const position = (node, fallback) => {
   return fallback;
 };
 
-// A grammar, not an expression evaluator. Accept one own JSON body key,
-// projected to one flat output key, with explicit null fallback.
-// Exclude inherited JavaScript names: z8run's Mapper only reads JSON data.
+// A grammar, not an expression evaluator. Each entry projects one own JSON
+// body key to a flat output key with an explicit null fallback.
 const inheritedKeys = new Set([Object, Array, String, Number, Boolean]
   .flatMap((type) => Object.getOwnPropertyNames(type.prototype)));
-const fixedProjection = /^=\{\{\s*\(\s*\{\s*"([a-zA-Z_][a-zA-Z0-9_-]{0,63})"\s*:\s*\$json\.body\?\.([a-zA-Z_][a-zA-Z0-9_]{0,63})\s*\?\?\s*null\s*\}\s*\)\s*\}\}$/;
+const fixedProjection = /^=\{\{\s*\(\s*\{([^{}]*)\}\s*\)\s*\}\}$/;
+const fixedField = /^\s*"([a-zA-Z_][a-zA-Z0-9_-]{0,63})"\s*:\s*\$json\.body\?\.([a-zA-Z_][a-zA-Z0-9_]{0,63})\s*\?\?\s*null\s*$/;
 const jsReservedKeys = ["__proto__", "constructor", "prototype"];
+const maxProjectionFields = 8;
 
 function convertFieldProjection(node) {
   const p = node.parameters;
-  const parsed = typeof p.jsonOutput === "string" && p.jsonOutput.length <= 512
+  const parsed = typeof p.jsonOutput === "string" && p.jsonOutput.length <= 2048
     ? fixedProjection.exec(p.jsonOutput) : null;
+  const unsupported = () => fail(
+    "Edit Fields JSON mode supports only 1–8 fixed body fields with null fallbacks, unique output names, and no extra options.",
+  );
   if (node.typeVersion !== 3.5 || !only(p, ["mode", "jsonOutput", "includeOtherFields", "options"])
       || !(p.includeOtherFields === undefined || p.includeOtherFields === false)
-      || !empty(p.options) || !parsed || parsed[0].length !== p.jsonOutput.length
-      || jsReservedKeys.includes(parsed[1]) || jsReservedKeys.includes(parsed[2]) || inheritedKeys.has(parsed[2])) {
-    fail("Edit Fields JSON mode supports only one fixed body field with a null fallback and no extra options.");
-  }
-  return { mappings: [{ from: "body." + parsed[2], to: parsed[1], default: null }], passThrough: false };
+      || !empty(p.options) || !parsed || parsed[0].length !== p.jsonOutput.length) unsupported();
+
+  const entries = parsed[1].split(",");
+  if (entries.length > maxProjectionFields) unsupported();
+  const names = new Set();
+  const mappings = entries.map((entry) => {
+    const field = fixedField.exec(entry);
+    if (!field) unsupported();
+    const [, to, from] = field;
+    if (jsReservedKeys.includes(to) || jsReservedKeys.includes(from) || inheritedKeys.has(from)
+        || names.has(to)) unsupported();
+    names.add(to);
+    return { from: "body." + from, to, default: null };
+  });
+  return { mappings, passThrough: false };
 }
 
 function convertEditFields(node) {
@@ -128,8 +142,8 @@ function lastNodeStatus(options) {
   fail("Last-node Webhook requires a literal response code that permits a body and no other options.");
 }
 
-// Narrow linear slices: literal JSON, fixed Edit Fields, or a single body
-// field projection. No partial imports or arbitrary expression evaluation.
+// Narrow linear slices: literal JSON, fixed Edit Fields, or fixed body
+// field projections. No partial imports or arbitrary expression evaluation.
 export function convertN8nExport(workflow) {
   if (!isObject(workflow) || typeof workflow.name !== "string" || !workflow.name.trim()
       || !Array.isArray(workflow.nodes) || ![2, 3].includes(workflow.nodes.length)

@@ -1,4 +1,4 @@
-//! Read-only Google Sheets Values Get connector.
+//! Read-only Google Sheets Values Get / Batch Get connector.
 use crate::egress::{self, EgressClient, EgressError};
 use crate::engine::{NodeExecutor, NodeExecutorFactory};
 use crate::error::{Z8Error, Z8Result};
@@ -68,15 +68,21 @@ impl Config {
         {
             return Err(config_error("enter a literal spreadsheet ID, not a URL"));
         }
-        if self.range.trim().is_empty()
-            || self.range.len() > 1024
-            || matches!(self.range.as_str(), "." | "..")
-            || self.range.chars().any(char::is_control)
-            || self.range.starts_with("vault:")
-            || self.range.contains("{{")
+        let count = self.ranges().count();
+        if count == 0
+            || count > 8
+            || self.range.len() > 2048
+            || self.ranges().any(|range| {
+                range.trim().is_empty()
+                    || range.len() > 1024
+                    || matches!(range, "." | "..")
+                    || range.chars().any(char::is_control)
+                    || range.trim_start().starts_with("vault:")
+                    || range.contains("{{")
+            })
         {
             return Err(config_error(
-                "enter a literal A1 or R1C1 range, without expressions",
+                "enter up to eight literal A1 or R1C1 ranges, one per line",
             ));
         }
         let base = self.token.trim_end_matches('=');
@@ -96,22 +102,39 @@ impl Config {
         Ok(())
     }
 
+    fn ranges(&self) -> impl Iterator<Item = &str> {
+        self.range.lines()
+    }
+
+    fn batch(&self) -> bool {
+        self.ranges().nth(1).is_some()
+    }
+
     fn url(&self, root: &Url) -> Url {
         let mut url = root.clone();
-        // Never interpolate a URL. The whole range is encoded as one segment.
-        url.path_segments_mut()
-            .expect("Google Sheets API root is hierarchical")
-            .clear()
-            .extend([
-                "v4",
-                "spreadsheets",
-                &self.spreadsheet_id,
-                "values",
-                &self.range,
-            ]);
-        url.query_pairs_mut()
-            .append_pair("majorDimension", "ROWS")
-            .append_pair("valueRenderOption", self.value_render_option.as_str());
+        {
+            let mut path = url
+                .path_segments_mut()
+                .expect("Google Sheets API root is hierarchical");
+            path.clear()
+                .extend(["v4", "spreadsheets", &self.spreadsheet_id]);
+            if self.batch() {
+                path.push("values:batchGet");
+            } else {
+                path.extend(["values", self.ranges().next().expect("validated range")]);
+            }
+        }
+        {
+            let mut query = url.query_pairs_mut();
+            if self.batch() {
+                for range in self.ranges() {
+                    query.append_pair("ranges", range);
+                }
+            }
+            query
+                .append_pair("majorDimension", "ROWS")
+                .append_pair("valueRenderOption", self.value_render_option.as_str());
+        }
         url
     }
 }
@@ -124,6 +147,25 @@ struct Values {
     major_dimension: String,
     #[serde(default)]
     values: Vec<Vec<Value>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchValues {
+    spreadsheet_id: String,
+    value_ranges: Vec<Values>,
+}
+
+impl Values {
+    fn valid(&self) -> bool {
+        !self.range.trim().is_empty()
+            && self.major_dimension == "ROWS"
+            && !self
+                .values
+                .iter()
+                .flatten()
+                .any(|v| v.is_object() || v.is_array())
+    }
 }
 
 fn rows() -> String {
@@ -237,18 +279,23 @@ impl GoogleSheetsNode {
                 }
                 _ => Failure::local("network_error", "Could not read the Google Sheets response"),
             })?;
-        let values: Values = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
-        if values.range.trim().is_empty()
-            || values.major_dimension != "ROWS"
-            || values
-                .values
-                .iter()
-                .flatten()
-                .any(|v| v.is_object() || v.is_array())
-        {
-            return Err(INVALID_RESPONSE);
+        if self.config.batch() {
+            let result: BatchValues =
+                serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
+            if result.spreadsheet_id != self.config.spreadsheet_id
+                || result.value_ranges.len() != self.config.ranges().count()
+                || !result.value_ranges.iter().all(Values::valid)
+            {
+                return Err(INVALID_RESPONSE);
+            }
+            serde_json::to_value(result).map_err(|_| INVALID_RESPONSE)
+        } else {
+            let result: Values = serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE)?;
+            if !result.valid() {
+                return Err(INVALID_RESPONSE);
+            }
+            serde_json::to_value(result).map_err(|_| INVALID_RESPONSE)
         }
-        serde_json::to_value(values).map_err(|_| INVALID_RESPONSE)
     }
 }
 
@@ -406,7 +453,7 @@ mod tests {
             ("range", json!("..")),
             ("range", json!("{{dynamic.range}}")),
             ("range", json!("vault:fixture")),
-            ("range", json!("A1\nB2")),
+            ("range", json!("A1\n\nB2")),
             ("token", json!("vault:unresolved")),
             ("token", json!("")),
             ("token", json!("token\nnotallowed")),
@@ -421,23 +468,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn real_workflow_engine_reads_typed_sheet_rows_from_local_mock() {
-        let (factory, server) = server(vec![(
-            "200 OK",
-            "",
-            json!({"range":"'Q1 Data/Europe'!A1:B2","majorDimension":"ROWS",
-                   "values":[["Coffee","Available"],[2,true]],"extra":"do not emit"})
-            .to_string(),
-        )])
-        .await;
+    async fn run_engine(factory: LoopbackFactory, config: Value) -> Value {
         let engine = FlowEngine::new();
         crate::nodes::register_builtin_nodes(&engine).await;
         assert!(engine.has_node_type(KIND).await);
         engine.register_node_type(Arc::new(factory)).await;
         let read = Node::new("Read rows", KIND)
             .with_output("output", PortType::Object)
-            .with_config(workflow_config());
+            .with_config(config);
         let sink = Node::new("Receive rows", "debug").with_input("input", PortType::Any);
         let sink_id = sink.id;
         let edge = Edge::new(read.id, "output", sink_id, "input");
@@ -449,7 +487,7 @@ mod tests {
 
         let mut events = engine.subscribe_events();
         engine.execute(flow).await.unwrap();
-        let output = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 match events.recv().await.unwrap() {
                     EngineEvent::NodeCompleted {
@@ -466,7 +504,20 @@ mod tests {
             }
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_workflow_engine_reads_typed_sheet_rows_from_local_mock() {
+        let (factory, server) = server(vec![(
+            "200 OK",
+            "",
+            json!({"range":"'Q1 Data/Europe'!A1:B2","majorDimension":"ROWS",
+                   "values":[["Coffee","Available"],[2,true]],"extra":"do not emit"})
+            .to_string(),
+        )])
+        .await;
+        let output = run_engine(factory, workflow_config()).await;
         assert_eq!(
             output,
             json!({"range":"'Q1 Data/Europe'!A1:B2",
@@ -476,6 +527,112 @@ mod tests {
         assert!(requests[0].starts_with("GET /v4/spreadsheets/example_book-123/values/"));
         assert!(requests[0].contains("Q1%20Data%2FEurope"));
         assert!(requests[0].contains("authorization: Bearer fixture-token"));
+    }
+
+    #[tokio::test]
+    async fn real_engine_reads_multiple_tabs_in_one_request() {
+        let mut config = workflow_config();
+        config["range"] = json!("'Q1 Data/Europe'!A1:B2\r\n'Inputs & Outputs'!C2:C3");
+        let config_typed: Config = serde_json::from_value(config.clone()).unwrap();
+        config_typed.validate().unwrap();
+        let url = config_typed.url(&Url::parse(ORIGIN).unwrap());
+        assert_eq!(
+            url.path(),
+            "/v4/spreadsheets/example_book-123/values:batchGet"
+        );
+        assert_eq!(url.host_str(), Some("sheets.googleapis.com"));
+        let (factory, requests) = server(vec![(
+            "200 OK",
+            "",
+            json!({
+                "spreadsheetId":"example_book-123", "ignored":"not output",
+                "valueRanges":[
+                    {"range":"'Q1 Data/Europe'!A1:B2", "values":[["Coffee"],[2,true]]},
+                    {"range":"'Inputs & Outputs'!C2:C3", "majorDimension":"ROWS"}
+                ]
+            })
+            .to_string(),
+        )])
+        .await;
+        assert_eq!(
+            run_engine(factory, config).await,
+            json!({
+                "spreadsheetId":"example_book-123",
+                "valueRanges":[
+                    {"range":"'Q1 Data/Europe'!A1:B2", "values":[["Coffee"],[2,true]],"majorDimension":"ROWS"},
+                    {"range":"'Inputs & Outputs'!C2:C3", "values":[], "majorDimension":"ROWS"}
+                ]
+            })
+        );
+        let requests = requests.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].lines().next().unwrap(),
+            format!("GET {}?{} HTTP/1.1", url.path(), url.query().unwrap())
+        );
+        assert!(!requests[0]
+            .lines()
+            .next()
+            .unwrap()
+            .contains("fixture-token"));
+        assert!(requests[0].contains("authorization: Bearer fixture-token"));
+        let params: Vec<_> = url
+            .query_pairs()
+            .filter(|(name, _)| name == "ranges")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(
+            params,
+            ["'Q1 Data/Europe'!A1:B2", "'Inputs & Outputs'!C2:C3"]
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_rejects_partial_result_wrong_book_and_unbounded_input() {
+        let (factory, requests) = server(vec![
+            (
+                "200 OK",
+                "",
+                json!({"spreadsheetId":"other","valueRanges":[{"range":"A1"},{"range":"B1"}]})
+                    .to_string(),
+            ),
+            (
+                "200 OK",
+                "",
+                json!({"spreadsheetId":"example_book-123","valueRanges":[{"range":"A1"}]})
+                    .to_string(),
+            ),
+        ])
+        .await;
+        let mut config = workflow_config();
+        config["range"] = json!("A1\nB1");
+        let node = GoogleSheetsNode {
+            config: serde_json::from_value(config.clone()).unwrap(),
+            mock: Some((factory.client, factory.origin)),
+        };
+        for _ in 0..2 {
+            let msg = FlowMessage::new(
+                uuid::Uuid::now_v7(),
+                "input",
+                Value::Null,
+                uuid::Uuid::now_v7(),
+            );
+            let result = node.process(msg).await.unwrap();
+            assert_eq!(result[0].source_port, "error");
+            assert_eq!(result[0].payload["code"], "invalid_response");
+        }
+        assert_eq!(requests.await.unwrap().len(), 2);
+        for ranges in [
+            vec!["A1"; 9].join("\n"),
+            format!("{}\n{}", "X".repeat(1024), "X".repeat(1024)),
+            "A1\n{{B1}}".into(),
+        ] {
+            config["range"] = json!(ranges);
+            assert!(serde_json::from_value::<Config>(config.clone())
+                .unwrap()
+                .validate()
+                .is_err());
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+assert.ok(process.argv[2], "Usage: node scripts/smoke-workflow-core.mjs /path/to/z8run");
+const testDb = process.env.Z8_TEST_POSTGRES_URL;
+if (testDb) {
+  const u = new URL(testDb);
+  assert.ok(["postgres:", "postgresql:"].includes(u.protocol)
+    && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname)
+    && /^\/\w+_test$/.test(u.pathname) && !u.search,
+  "The optional database must be a disposable PostgreSQL database on loopback.");
+}
+
+const portCheck = net.createServer().listen({ host: "127.0.0.1", port: 0 });
+await once(portCheck, "listening");
+const { port } = portCheck.address();
+await new Promise((ok, bad) => portCheck.close((e) => e ? bad(e) : ok()));
+const dir = await mkdtemp(join(tmpdir(), "z8run-workflow-"));
+const app = spawn(resolve(process.argv[2]), ["serve", "--bind", "127.0.0.1", "--port", String(port)], {
+  cwd: dir,
+  env: {
+    PATH: process.env.PATH, Z8_DATA_DIR: dir, Z8_NO_BROWSER: "1",
+    ...(testDb ? {
+      Z8_DB_URL: testDb,
+      Z8_JWT_SECRET: randomBytes(32).toString("base64"),
+      Z8_VAULT_SECRET: randomBytes(32).toString("base64"),
+    } : {}),
+  },
+  stdio: "ignore",
+});
+const closed = once(app, "close");
+closed.catch(() => {});
+const req = (path, method = "GET", data, cookie) => fetch(`http://127.0.0.1:${port}${path}`, {
+  method, signal: AbortSignal.timeout(8000),
+  headers: { ...(data === undefined ? {} : { "content-type": "application/json" }), ...(cookie ? { cookie } : {}) },
+  body: data === undefined ? undefined : JSON.stringify(data),
+});
+const node = (id, type, config = {}) => ({ id, data: { type, config, label: id } });
+const wire = (source, target, sourceHandle = "output") => ({ source, target, sourceHandle });
+const suffix = randomBytes(5).toString("hex");
+try {
+  await once(app, "spawn");
+  let healthy = false;
+  for (let i = 0; i < 120 && app.exitCode === null; i++) {
+    try { if ((await req("/api/v1/health")).ok) { healthy = true; break; } } catch {}
+    await sleep(100);
+  }
+  assert.ok(healthy, "Disposable z8run did not start");
+  const register = async (kind) => {
+    const username = kind + suffix;
+    const response = await req("/auth/register", "POST", {
+      username, email: `${username}@example.test`, password: "Local-smoke-fixture-2026!",
+    });
+    assert.equal(response.status, 200);
+    const cookie = response.headers.getSetCookie().find((s) => s.startsWith("z8_session="))?.split(";")[0];
+    assert.ok(cookie);
+    return cookie;
+  };
+  const owner = await register("owner");
+  const other = await register("other");
+  const body = async (res, expected = 200) => {
+    const value = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(value));
+    return value;
+  };
+  const call = (path, method, data) => req(path, method, data, owner);
+  const save = (path, nodes, edges) => call(path, "PUT", { canvas_nodes: nodes, canvas_edges: edges }).then((r) => body(r));
+  const create = async (name, nodes, edges) => {
+    const { id } = await body(await call("/api/v1/flows", "POST", { name }));
+    assert.match(id, /^[a-f\d-]{36}$/i);
+    const path = `/api/v1/flows/${id}`;
+    await save(path, nodes, edges);
+    return { id, path };
+  };
+  const awaitRun = async (path, test) => {
+    for (let i = 0; i < 100; i++) {
+      const history = await body(await call(`${path}/executions`));
+      const run = history.executions.find((e) => e.status !== "running" && test(e));
+      if (run) return run;
+      await sleep(35);
+    }
+    assert.fail("Execution was not visible");
+  };
+
+  // A representative intake: route by a real POST field and return a deliberate
+  // status/body from exactly the selected branch. No network actions in the graph.
+  const intake = await create("Intake", [
+    node("receive", "webhook-trigger", { method: "POST", path: "/intake" }),
+    node("validate", "if-else", { field: "body.reference", operator: "is_not_empty" }),
+    node("accept", "function", { outputValue: { accepted: true } }),
+    node("reject", "function", { outputValue: { accepted: false, error: "reference_required" } }),
+    node("created", "http-out", { statusCode: 201 }),
+    node("invalid", "http-out", { statusCode: 422 }),
+  ], [
+    wire("receive", "validate"), wire("validate", "accept", "true"), wire("validate", "reject", "false"),
+    wire("accept", "created"), wire("reject", "invalid"),
+  ]);
+  const hook = `/hook/${intake.id}/intake`;
+  assert.ok(!(await req(hook, "POST", {})).ok, "Saving a canvas must not expose a hook");
+  await body(await call(`${intake.path}/start`, "POST"));
+  assert.deepEqual(await body(await req(hook, "POST", { reference: "example", extra: "do-not-echo" }), 201), { accepted: true });
+  assert.deepEqual(await body(await req(hook, "POST", { extra: "do-not-echo" }), 422),
+    { accepted: false, error: "reference_required" });
+
+  assert.deepEqual(await body(await req(hook, "POST", { reference: "" }), 422),
+    { accepted: false, error: "reference_required" });
+
+  // A separate, input-free manual workflow can be retried by its owner.
+  // This must not be confused with replaying an original webhook payload.
+  const sandbox = await create("Local parsing", [
+    node("sample", "function", { outputValue: { unexpected: true } }),
+    node("parse", "csv", { action: "parse" }),
+  ], [wire("sample", "parse")]);
+  const started = await body(await call(`${sandbox.path}/start`, "POST"));
+  const failed = await awaitRun(sandbox.path, (e) => e.trace_id === started.trace_id);
+  assert.equal(failed.status, "error");
+  assert.match(failed.error ?? "", /CSV parse expects a string/);
+  assert.equal(failed.no_trigger_payload, true);
+  const retry = `${sandbox.path}/executions/${failed.id}/retry`;
+  const retryRequest = { mode: "current_saved" };
+  assert.equal((await req(retry, "POST", retryRequest, other)).status, 404);
+  await save(sandbox.path, [
+    node("sample", "function", { outputValue: "status,count\nready,1\n" }),
+    node("parse", "csv", { action: "parse" }),
+  ], [wire("sample", "parse")]);
+  const retried = await body(await call(retry, "POST", retryRequest));
+  assert.equal(retried.retry_of, failed.id);
+  assert.notEqual(retried.trace_id, started.trace_id);
+  assert.equal((await awaitRun(sandbox.path, (e) => e.trace_id === retried.trace_id)).status, "completed");
+  console.log(`Workflow core on ${testDb ? "PostgreSQL" : "SQLite"}: explicit webhook publish, 201/422 branch bodies, manual failure history, owner-only retry and successful recovery.`);
+} finally {
+  if (app.exitCode === null) app.kill("SIGKILL");
+  try { await closed; } catch {}
+  await rm(dir, { recursive: true, force: true });
+}

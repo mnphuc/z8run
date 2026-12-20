@@ -318,8 +318,9 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
             .await.0,
         StatusCode::OK
     );
+    let ranges = "Sheet1!A1:B2\nInputs!C1:C3";
     let node = |token| json!({"id":"sheets","data":{"type":"google-sheets",
-        "config":{"spreadsheetId":"book_123","range":"Sheet1!A1:B2","token":token}}});
+        "config":{"spreadsheetId":"book_123","range":ranges,"token":token}}});
     let id = create_flow(app, alice, vec![node(reference)], vec![]).await;
     let path = format!("/api/v1/flows/{id}");
     assert_eq!(
@@ -330,11 +331,13 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
     let (status, persisted) = send(app, "GET", &path, Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert_eq!(persisted["canvas_nodes"][0]["data"]["config"]["range"], ranges);
     assert!(!persisted.to_string().contains(fixture_token));
 
     let (status, exported) = send(app, "GET", &format!("{path}/export"), Some(alice), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["token"], reference);
+    assert_eq!(exported["flow"]["canvas_nodes"][0]["data"]["config"]["range"], ranges);
     assert!(!exported.to_string().contains(fixture_token));
     let (status, imported) = send(
         app, "POST", "/api/v1/flows/import", Some(alice), Some(exported.clone())
@@ -1586,6 +1589,175 @@ async fn check_ai_json_text_round_trip(
     run("new-text", json!("true")).await;
 }
 
+async fn check_reviewed_ai_array_filter(
+    app: &Router,
+    state: &AppState,
+    model: &ScriptedModel,
+    owner: &str,
+) {
+    use z8run_core::engine::EngineEvent;
+    let flow = create_flow(app, owner, vec![], vec![]).await;
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    let path = format!("/api/v1/flows/{flow}");
+    let (_, before) = send(app, "GET", &path, Some(owner), None).await;
+    let rows = json!([
+        {"id": "A001", "payment":{"status":"paid"}},
+        {"id": "A002", "payment":{"status":"Paid"}},
+        {"id": "A003"},
+        {"id": "A004", "payment":{"status":"paid"}}
+    ]);
+    let original = json!({"nodes":[
+        {"id":"source","label":"Sample orders","operation":{"kind":"literal","value":rows.to_string()}},
+        {"id":"parse","label":"Parse orders","operation":{"kind":"parse_json"}},
+        {"id":"filter","label":"Keep paid orders","operation":{
+            "kind":"filter_array_eq","path":"payment.status","equals":"paid"}},
+        {"id":"finish","label":"Output JSON text","operation":{"kind":"stringify_json"}}
+    ], "edges":[{"source":"source","target":"parse"},{"source":"parse","target":"filter"},
+                 {"source":"filter","target":"finish"}]});
+    let generate_path = format!("{path}/drafts/generate");
+    let prompt = json!({
+        "base_updated_at":before["updated_at"], "intent":"create", "allow_model_request":true,
+        "instruction":"Parse the four synthetic sample orders A001–A004, keep exact paid orders, and return JSON text"
+    });
+    let mut forbidden = original.clone();
+    forbidden["nodes"][2]["operation"]["equals"] = json!("vault:provider-token");
+    let mut unrecognized = original.clone();
+    unrecognized["nodes"][2]["operation"]["code"] = json!("not allowed");
+    let mut malformed = original.clone();
+    malformed["nodes"][2]["operation"]["path"] = json!("payment..status");
+    for draft in [forbidden, unrecognized, malformed] {
+        model.push(draft);
+        assert_eq!(
+            send(
+                app,
+                "POST",
+                &generate_path,
+                Some(owner),
+                Some(prompt.clone())
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    model.push(original);
+    let (status, preview) = send(app, "POST", &generate_path, Some(owner), Some(prompt)).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(
+        preview["canvas_nodes"][2]["data"]["config"],
+        json!({"action":"filter_array_eq","path":"payment.status","equals":"paid"})
+    );
+    assert_eq!(preview["canvas_edges"].as_array().unwrap().len(), 3);
+    let (_, still_before) = send(app, "GET", &path, Some(owner), None).await;
+    assert_eq!(still_before["updated_at"], before["updated_at"]);
+
+    let apply = format!("{path}/drafts/apply");
+    let mut confirmation =
+        json!({"confirmed":false,"review_id":preview["review_id"],"proposal":preview["proposal"]});
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &apply,
+            Some(owner),
+            Some(confirmation.clone())
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    confirmation["confirmed"] = json!(true);
+    let (status, saved) = send(app, "POST", &apply, Some(owner), Some(confirmation)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["published"], false);
+    assert!(state
+        .executions
+        .get_history(flow_id, 50)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Repair receives only aliases, kinds and connections, not the example or predicate.
+    model.push(json!({"nodes":[
+        {"id":"n1","label":"keep","operation":{"kind":"keep"}},
+        {"id":"n2","label":"keep","operation":{"kind":"keep"}},
+        {"id":"n3","label":"keep","operation":{"kind":"keep"}},
+        {"id":"n4","label":"keep","operation":{"kind":"keep"}}
+    ], "edges":[{"source":"n1","target":"n2"},{"source":"n2","target":"n3"},
+                 {"source":"n3","target":"n4"}]}));
+    let (status, replay) = send(
+        app,
+        "POST",
+        &generate_path,
+        Some(owner),
+        Some(json!({
+            "base_updated_at":saved["updated_at"], "intent":"repair", "allow_model_request":true,
+            "instruction":"Keep the steps intact"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    let shape = model
+        .calls
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .clone()
+        .unwrap();
+    assert_eq!(
+        shape["nodes"][2],
+        json!({"id":"n3","kind":"filter_array_eq"})
+    );
+    assert!(!shape.to_string().contains("payment"));
+    assert!(!shape.to_string().contains("A001"));
+    assert_eq!(
+        replay["canvas_nodes"][2]["data"]["config"],
+        preview["canvas_nodes"][2]["data"]["config"]
+    );
+
+    let mut events = state.engine.subscribe_events();
+    let (status, started) = deploy(app, owner, &flow).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["status"], "running");
+    let output_id = uuid::Uuid::parse_str(started["node_map"]["finish"].as_str().unwrap()).unwrap();
+    let trace_id = uuid::Uuid::parse_str(started["trace_id"].as_str().unwrap()).unwrap();
+    let actual = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut output = None;
+        loop {
+            match events.recv().await.unwrap() {
+                EngineEvent::NodeCompleted {
+                    flow_id: work,
+                    node_id,
+                    output_preview,
+                    ..
+                } if work == flow_id && node_id == output_id => output = output_preview,
+                EngineEvent::FlowCompleted { trace_id: work, .. } if work == trace_id => {
+                    break output
+                }
+                EngineEvent::FlowError {
+                    trace_id: work,
+                    error,
+                    ..
+                } if work == trace_id => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(actual.as_str().unwrap()).unwrap(),
+        json!([rows[0], rows[3]])
+    );
+    assert_eq!(
+        await_execution(app, owner, &flow, &started["trace_id"]).await["status"],
+        "completed"
+    );
+}
+
 async fn check_reviewed_apply(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(app, alice, vec![
         trigger("hook", "/saved", json!({})), http_out("reply", 201),
@@ -1639,6 +1811,7 @@ async fn hook_and_flow_ownership_security() {
     check_reviewed_apply(&app, &state, &alice, &bob).await;
     check_ai_field_mapping_execution(&app, &state, &model, &alice).await;
     check_ai_json_text_round_trip(&app, &state, &model, &alice).await;
+    check_reviewed_ai_array_filter(&app, &state, &model, &alice).await;
 
     let (nodes, edges) = two_trigger_canvas(201);
     let flow = create_flow(&app, &alice, nodes, edges).await;

@@ -213,10 +213,11 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
     mono: true,
   },
   "google-sheets:range": {
-    type: "text",
-    placeholder: "Sheet1!A1:B20",
-    hint: "Use a fixed A1 or R1C1 range.",
+    type: "textarea",
+    placeholder: "Sheet1!A1:B10",
+    hint: "Enter up to eight fixed A1 or R1C1 ranges, one per line.",
     mono: true,
+    rows: 3,
   },
   "google-sheets:valueRenderOption": {
     type: "select",
@@ -297,7 +298,13 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
       { value: "parse", label: "Parse (string → object)" },
       { value: "stringify", label: "Stringify (object → string)" },
       { value: "extract", label: "Extract (dot-notation path)" },
+      { value: "filter_array_eq", label: "Filter array (exact text match)" },
     ],
+  },
+
+  "json:equals": {
+    type: "text",
+    hint: "Case-sensitive text. Rows without the field do not match.",
   },
 
   // ─── CSV ───────────────────────────────────────────────────────

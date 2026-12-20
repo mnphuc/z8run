@@ -1,9 +1,10 @@
-//! JSON Transform node: parse, stringify, or extract fields from JSON payloads.
+//! JSON Transform node: parse, stringify, extract fields or filter JSON arrays.
 //!
 //! Actions:
 //! - `parse`: Parse a JSON string into an object.
 //! - `stringify`: Convert an object into a JSON string.
 //! - `extract`: Extract a nested field using dot-notation path.
+//! - `filter_array_eq`: Keep rows whose nested field exactly matches a string (max 256 rows).
 //!
 //! Config example:
 //! ```json
@@ -25,7 +26,8 @@ use crate::configure_fields;
 pub struct JsonTransformNode {
     name: String,
     action: String, // "parse" | "stringify" | "extract"
-    path: String,   // dot-notation path for extract
+    path: String,   // dot-notation path for extract or filter
+    equals: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -78,10 +80,15 @@ impl NodeExecutor for JsonTransformNode {
                     json_path_lookup(&msg.payload, &self.path)
                 }
             }
+            "filter_array_eq" => filter_array_eq(
+                &msg.payload,
+                &self.path,
+                self.equals.as_deref().unwrap_or_default(),
+            )?,
             other => {
                 let err = serde_json::json!({
                     "error": format!("Unknown action: {}", other),
-                    "supported": ["parse", "stringify", "extract"]
+                    "supported": ["parse", "stringify", "extract", "filter_array_eq"]
                 });
                 let out = msg.derive(msg.source_node, "error", err);
                 return Ok(vec![out]);
@@ -99,18 +106,29 @@ impl NodeExecutor for JsonTransformNode {
             "action" => action: str,
             "path" => path: str,
         );
+        self.equals = config
+            .get("equals")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         Ok(())
     }
 
     async fn validate(&self) -> Z8Result<()> {
         require_one_of(
             &self.action,
-            &["parse", "stringify", "extract"],
+            &["parse", "stringify", "extract", "filter_array_eq"],
             "Invalid JSON transform action",
         )?;
         if self.action == "extract" && self.path.is_empty() {
             return Err(crate::error::Z8Error::Internal(
                 "Extract action requires a 'path' field".to_string(),
+            ));
+        }
+        if self.action == "filter_array_eq"
+            && !valid_array_filter(&self.path, self.equals.as_deref().unwrap_or_default())
+        {
+            return Err(filter_error(
+                "Expected a short object field path and matching text",
             ));
         }
         Ok(())
@@ -121,8 +139,52 @@ impl NodeExecutor for JsonTransformNode {
     }
 }
 
+/// Validated by both the draft catalogue and the executable node.
+pub fn valid_array_filter(path: &str, equals: &str) -> bool {
+    path.len() <= 128
+        && path.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 48
+                && !matches!(part, "__proto__" | "prototype" | "constructor")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        && !equals.is_empty()
+        && equals.len() <= 128
+        && !equals.starts_with("vault:")
+        && !equals.chars().any(char::is_control)
+}
+
+fn filter_error(message: &str) -> crate::error::Z8Error {
+    crate::error::Z8Error::Internal(message.to_string())
+}
+
+fn filter_array_eq(payload: &Value, path: &str, equals: &str) -> Z8Result<Value> {
+    if !valid_array_filter(path, equals) {
+        return Err(filter_error(
+            "Expected a short object field path and matching text",
+        ));
+    }
+    let rows = payload
+        .as_array()
+        .filter(|rows| rows.len() <= 256)
+        .ok_or_else(|| filter_error("JSON array filter requires an array with at most 256 rows"))?;
+    let selected = rows
+        .iter()
+        .filter(|row| {
+            path.split('.')
+                .try_fold(*row, |parent, field| parent.as_object()?.get(field))
+                .and_then(Value::as_str)
+                == Some(equals)
+        })
+        .cloned()
+        .collect();
+    Ok(Value::Array(selected))
+}
+
 node_factory!(JsonTransformNodeFactory, JsonTransformNode, "json", {     name: String::new(),
-action: "parse".to_string(), path: String::new() });
+action: "parse".to_string(), path: String::new(), equals: None });
 
 #[cfg(test)]
 mod tests {
@@ -134,6 +196,7 @@ mod tests {
             name: "test".into(),
             action: "parse".into(),
             path: String::new(),
+            equals: None,
         };
         let msg = FlowMessage::new(
             uuid::Uuid::now_v7(),
@@ -154,6 +217,7 @@ mod tests {
             name: "test".into(),
             action: "stringify".into(),
             path: String::new(),
+            equals: None,
         };
         let msg = FlowMessage::new(
             uuid::Uuid::now_v7(),
@@ -172,6 +236,7 @@ mod tests {
             name: "test".into(),
             action: "extract".into(),
             path: "data.users".into(),
+            equals: None,
         };
         let msg = FlowMessage::new(
             uuid::Uuid::now_v7(),
@@ -183,12 +248,33 @@ mod tests {
         assert_eq!(results[0].payload, serde_json::json!([1, 2, 3]));
     }
 
+    #[test]
+    fn array_filter_exact_order_bound_and_missing_fields() {
+        let input = serde_json::json!([
+            {"id": 1, "info":{"status":"paid"}}, {"id": 2, "info":{"status":"Paid"}},
+            {"id": 3, "info":{"status":"paid"}}, {"id": 4, "info":{"status":true}},
+            {"id": 5}, null
+        ]);
+        assert_eq!(
+            filter_array_eq(&input, "info.status", "paid").unwrap(),
+            serde_json::json!([input[0], input[2]])
+        );
+        assert_eq!(
+            filter_array_eq(&input, "missing", "paid").unwrap(),
+            serde_json::json!([])
+        );
+        assert!(filter_array_eq(&serde_json::json!({}), "status", "paid").is_err());
+        assert!(filter_array_eq(&Value::Array(vec![Value::Null; 257]), "status", "paid").is_err());
+        assert!(filter_array_eq(&input, "status", "vault:forbidden").is_err());
+    }
+
     #[tokio::test]
     async fn test_parse_invalid_json_goes_to_error() {
         let node = JsonTransformNode {
             name: "test".into(),
             action: "parse".into(),
             path: String::new(),
+            equals: None,
         };
         let msg = FlowMessage::new(
             uuid::Uuid::now_v7(),

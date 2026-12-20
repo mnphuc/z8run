@@ -178,7 +178,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     label: "Google Sheets",
     category: "process",
     icon: "FileSpreadsheet",
-    description: "Read a range of cells with a Google token stored in Vault",
+    description: "Read one or more ranges from a spreadsheet",
     inputs: [{ id: "input", name: "Input", type: "any" }],
     outputs: [
       { id: "output", name: "Rows", type: "object" },

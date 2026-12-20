@@ -241,11 +241,13 @@ authentication-header masking are outside the supported subset:
   It replaces the input; expressions, preserved input fields, type coercion,
   custom options, and branches are rejected, not silently dropped.
 - A POST webhook → Edit Fields 3.5 **JSON** mode → **First Incoming Item**
-  can map one literal input field to a flat key. The only supported expression
-  shape is `={{ ({ "result": $json.body?.value ?? null }) }}`. The converter
-  translates it to a data-only Mapper, never evaluates it. Missing values
+  can select up to eight body fields into unique flat keys. Each entry uses
+  a fixed lookup and an explicit null fallback, for example
+  `={{ ({ "result": $json.body?.value ?? null }) }}`. The converter translates
+  it to a data-only Mapper and never evaluates it. Missing values
   become JSON null; booleans, numbers, strings, arrays, and objects retain
-  their JSON types. Other expressions and mappings remain unsupported.
+  their JSON types. Duplicate output keys, branches, and other expression
+  shapes remain unsupported.
 - **Webhook 2.3 → fixed Edit Fields**, with **Respond: When Last Node Finishes**
   and **Response Data: First Entry JSON** (the default), also works without a
   separate Respond to Webhook node. The converter adds a z8run response node
@@ -256,6 +258,7 @@ authentication-header masking are outside the supported subset:
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
+node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
 node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
 node --test scripts/*.test.mjs
 # Optional full smoke test against a built z8run CLI on a disposable loopback server:

@@ -48,6 +48,7 @@ enum Operation {
     Extract { path: String },
     ParseJson {},
     StringifyJson {},
+    FilterArrayEq { path: String, equals: String },
     MapFields { mappings: Vec<DraftMapping> },
 }
 
@@ -125,6 +126,15 @@ impl Operation {
             }
             Self::ParseJson {} => Ok(("json", "Braces", json!({"action":"parse"}))),
             Self::StringifyJson {} => Ok(("json", "Braces", json!({"action":"stringify"}))),
+            Self::FilterArrayEq { path, equals }
+                if z8run_core::nodes::json_transform::valid_array_filter(path, equals) =>
+            {
+                Ok((
+                    "json",
+                    "Braces",
+                    json!({"action":"filter_array_eq","path":path,"equals":equals}),
+                ))
+            }
             Self::MapFields { mappings } if safe_mappings(mappings) => Ok((
                 "mapper",
                 "ArrowRightLeft",
@@ -337,6 +347,13 @@ fn prior_node(node: &Value) -> Option<(&'static str, PriorNode)> {
             "extract",
             Operation::Extract {
                 path: cfg.get("path")?.as_str()?.to_string(),
+            },
+        ),
+        "json" if cfg.len() == 3 && cfg.get("action")?.as_str()? == "filter_array_eq" => (
+            "filter_array_eq",
+            Operation::FilterArrayEq {
+                path: cfg.get("path")?.as_str()?.to_string(),
+                equals: cfg.get("equals")?.as_str()?.to_string(),
             },
         ),
         "mapper" if cfg.len() == 2 && cfg.get("passThrough")?.as_bool() == Some(false) => (

@@ -853,9 +853,7 @@ fn standalone_node(stored: &Value) -> Option<&Value> {
     if canvas.get("error_handler_id").is_some_and(|v| !v.is_null()) {
         return None;
     }
-    let Some(nodes) = canvas["canvas_nodes"].as_array() else {
-        return None;
-    };
+    let nodes = canvas["canvas_nodes"].as_array()?;
     if nodes.len() != 1 || !empty_array(canvas.get("canvas_edges")) {
         return None;
     }
@@ -871,12 +869,8 @@ fn literal_value(stored: &Value) -> Option<&Value> {
     if data["type"].as_str() != Some("function") {
         return None;
     }
-    let Some(config) = data["config"].as_object() else {
-        return None;
-    };
-    let Some(literal) = config.get("outputValue").filter(|_| config.len() == 1) else {
-        return None;
-    };
+    let config = data["config"].as_object()?;
+    let literal = config.get("outputValue").filter(|_| config.len() == 1)?;
     if literal.to_string().len() > 4096 {
         return None;
     }

@@ -17,6 +17,24 @@ const REDIRECT: &str = "https://z8run.example.test/api/v1/google-connect/callbac
 const TOKEN: &str = "mock_google_session_access";
 const REFRESH: &str = "mock_refresh_must_not_be_kept";
 
+#[test]
+fn fixed_token_uri_matches_only_exact_endpoint() {
+    assert!(matches_fixed_token_uri(&TOKEN_URL.parse().unwrap()));
+    for unexpected in [
+        "https://OAUTH2.googleapis.com/token",
+        "https://oauth2.googleapis.com:443/token",
+        "https://oauth2.googleapis.com/token?",
+        "https://oauth2.googleapis.com/token?key=fixture",
+        "http://oauth2.googleapis.com/token",
+        "https://oauth2.googleapis.com/Token",
+        "https://oauth2.googleapis.com/token/",
+        "/token",
+    ] {
+        let uri = unexpected.parse().unwrap();
+        assert!(!matches_fixed_token_uri(&uri), "{unexpected}");
+    }
+}
+
 #[derive(Default)]
 struct MockExchange(Mutex<Vec<BTreeMap<String, String>>>);
 
@@ -535,10 +553,11 @@ async fn browser_consent_and_manual_scoped_execution_without_token_leaks() {
     })
     .await
     .unwrap();
-    let configs = sheets.0.lock().unwrap();
-    assert_eq!(configs[0]["token"], TOKEN);
-    assert!(configs[0].get(CONNECTION_FIELD).is_none());
-    drop(configs);
+    {
+        let configs = sheets.0.lock().unwrap();
+        assert_eq!(configs[0]["token"], TOKEN);
+        assert!(configs[0].get(CONNECTION_FIELD).is_none());
+    }
     let path = format!("{list_path}/{id}");
     assert_eq!(
         request(&app, "DELETE", &path, Some(&bob), Some(APP_ORIGIN), None)

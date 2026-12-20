@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: da131b96ca8ed48da2bc3139a0233d3a07acd88b
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -32,5 +33,5 @@ jobs:
         run: cargo build --locked -p z8run-cli
       - name: Run real API and default SQLite locally
         run: |
-          node scripts/smoke-facebook-webhook.mjs ./target/debug/z8run
-          node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
+          timeout 60s node scripts/smoke-facebook-webhook.mjs ./target/debug/z8run
+          timeout 60s node scripts/smoke-n8n-migration.mjs ./target/debug/z8run

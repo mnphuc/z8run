@@ -479,11 +479,14 @@ or runs a flow.
 
 A proposal contains `nodes` with `id`, `label` and an `operation`
 (`{"kind":"pass"}`, `{"kind":"literal","value":...}`,
-`{"kind":"extract","path":"field.subfield"}`, or
+`{"kind":"extract","path":"field.subfield"}`,
+`{"kind":"parse_json"}`, `{"kind":"stringify_json"}`, or
 `{"kind":"map_fields","mappings":[{"from":"customer.name","to":"name"}]}`)
 and `edges` with `source` and `target` node IDs. Field mapping selects up
 to eight non-overlapping input paths, renames them to unique flat keys, and
-omits missing fields and all unmapped data. Unknown operations, vault references,
+omits missing fields and all unmapped data. JSON parse and stringify use the
+local JSON Transform node; stringify leaves existing strings as-is.
+Unknown operations, vault references,
 invalid edges, cycles and stale drafts are rejected. Only the new canvas and
 changed node IDs/edge counts are returned, not replaced credentials or old
 configs. After review, the owner can send the `proposal` and `review_id` from
@@ -509,6 +512,10 @@ operation kinds and wiring, not saved labels, values or credentials. Unchanged
 operations can be filled back in locally. Model output is treated as untrusted;
 the API returns a validated preview only, with an ownership and revision
 check after the response. It does not save or run the proposal.
+
+To verify a configured provider with one synthetic prompt, see
+[the disposable AI draft probe](crates/z8run-api/AI_DRAFT_VERIFICATION.md).
+It requires explicit opt-in and defaults to preview only.
 
 
 `z8run validate graph.json` returns a failing exit code on malformed JSON,

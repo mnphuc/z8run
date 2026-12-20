@@ -42,10 +42,12 @@ struct DraftNode {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
-    Pass,
-    Keep,
+    Pass {},
+    Keep {},
     Literal { value: Value },
     Extract { path: String },
+    ParseJson {},
+    StringifyJson {},
     MapFields { mappings: Vec<DraftMapping> },
 }
 
@@ -114,13 +116,15 @@ fn safe_literal(value: &Value) -> bool {
 impl Operation {
     fn canvas(&self) -> Result<(&'static str, &'static str, Value), ApiError> {
         match self {
-            Self::Pass => Ok(("function", "Code", json!({}))),
+            Self::Pass {} => Ok(("function", "Code", json!({}))),
             Self::Literal { value } if safe_literal(value) && value.to_string().len() <= 4096 => {
                 Ok(("function", "Code", json!({"outputValue":value})))
             }
             Self::Extract { path } if safe_path(path) => {
                 Ok(("json", "Braces", json!({"action":"extract","path":path})))
             }
+            Self::ParseJson {} => Ok(("json", "Braces", json!({"action":"parse"}))),
+            Self::StringifyJson {} => Ok(("json", "Braces", json!({"action":"stringify"}))),
             Self::MapFields { mappings } if safe_mappings(mappings) => Ok((
                 "mapper",
                 "ArrowRightLeft",
@@ -316,13 +320,19 @@ fn prior_node(node: &Value) -> Option<(&'static str, PriorNode)> {
     let data = &node["data"];
     let cfg = data["config"].as_object()?;
     let (kind, operation) = match data["type"].as_str()? {
-        "function" if cfg.is_empty() => ("pass", Operation::Pass),
+        "function" if cfg.is_empty() => ("pass", Operation::Pass {}),
         "function" if cfg.len() == 1 => (
             "literal",
             Operation::Literal {
                 value: cfg.get("outputValue")?.clone(),
             },
         ),
+        "json" if cfg.len() == 1 && cfg.get("action")?.as_str()? == "parse" => {
+            ("parse_json", Operation::ParseJson {})
+        }
+        "json" if cfg.len() == 1 && cfg.get("action")?.as_str()? == "stringify" => {
+            ("stringify_json", Operation::StringifyJson {})
+        }
         "json" if cfg.len() == 2 && cfg.get("action")?.as_str()? == "extract" => (
             "extract",
             Operation::Extract {
@@ -420,7 +430,7 @@ fn restore_aliases(
         Ok(())
     }
     for node in &mut draft.nodes {
-        if matches!(node.operation, Operation::Keep) {
+        if matches!(node.operation, Operation::Keep {}) {
             let prior = originals
                 .get(node.id.as_str())
                 .ok_or_else(|| ApiError::bad_request("Only an existing alias can use keep"))?;
@@ -537,4 +547,23 @@ pub(crate) async fn apply_draft(
         return Err(ApiError::conflict("Saved workflow changed; review a new draft"));
     }
     Ok(Json(json!({"id":id,"updated_at":saved.updated_at.to_rfc3339(),"status":"saved","published":false})))
+}
+
+
+#[cfg(test)]
+mod strict_operation_tests {
+    use super::*;
+
+    #[test]
+    fn parameterless_operations_keep_the_same_wire_shape_and_refuse_extras() {
+        for kind in ["pass", "keep", "parse_json", "stringify_json"] {
+            let expected = json!({"kind":kind});
+            let parsed: Operation = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
+            assert!(
+                serde_json::from_value::<Operation>(json!({"kind":kind,"code":"fixture"})).is_err(),
+                "an extra field must be rejected for {kind}",
+            );
+        }
+    }
 }

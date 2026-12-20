@@ -350,6 +350,172 @@ async fn check_google_sheets_vault_persistence(app: &Router, alice: &str) {
 }
 
 
+async fn check_pinned_retry_revision(app: &Router, state: &AppState, alice: &str, bob: &str) {
+    let owner = state
+        .user_storage
+        .get_user_by_username("alice")
+        .await
+        .unwrap()
+        .id;
+    let other = state
+        .user_storage
+        .get_user_by_username("bob")
+        .await
+        .unwrap()
+        .id;
+    let flow = create_flow(
+        app, alice,
+        vec![json!({"id":"batch","data":{"type":"batch","label":"Do not retain this label","config":{"size":4}}})],
+        vec![],
+    ).await;
+    let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+    let path = format!("/api/v1/flows/{flow}");
+    let (_, original) = send(app, "GET", &path, Some(alice), None).await;
+    let start_path = format!("{path}/start?capture_retry_revision=true");
+    let revision = original["updated_at"].as_str().unwrap();
+    let previous_mode = json!({"mode":"previous_revision"});
+
+    let (status, ordinary) = deploy(app, alice, &flow).await;
+    assert_eq!(status, StatusCode::OK, "{ordinary}");
+    let failed = await_execution(app, alice, &flow, &ordinary["trace_id"]).await;
+    let retry_path = |execution: &Value| {
+        format!(
+            "{path}/executions/{}/retry",
+            execution["id"].as_str().unwrap()
+        )
+    };
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &retry_path(&failed),
+            Some(alice),
+            Some(previous_mode.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "old executions cannot acquire a historical revision retrospectively"
+    );
+
+    let (status, captured) = send(app, "POST", &start_path, Some(alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{captured}");
+    assert_eq!(captured["retry_revision"], revision);
+    let from_trace = uuid::Uuid::parse_str(captured["trace_id"].as_str().unwrap()).unwrap();
+    let failed = await_execution(app, alice, &flow, &captured["trace_id"]).await;
+    assert_eq!(failed["status"], "error");
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("Batch expects an array"));
+
+    let pin = state
+        .executions
+        .load_retry_revision(flow_id, owner, from_trace)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pin.revision, revision);
+    assert!(!pin.graph.contains("Do not retain this label"));
+    assert!(state
+        .executions
+        .load_retry_revision(flow_id, other, from_trace)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!failed.to_string().contains("graph"));
+    let retry = retry_path(&failed);
+    assert_eq!(
+        send(app, "POST", &retry, Some(bob), Some(previous_mode.clone()))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // The current saved revision is now a successful (slow) run.
+    save_canvas(
+        app,
+        alice,
+        &flow,
+        vec![json!({"id":"delay","data":{"type":"delay","config":{"delayMs":700}}})],
+        vec![],
+    )
+    .await;
+    let (_, edited) = send(app, "GET", &path, Some(alice), None).await;
+    assert_ne!(edited["updated_at"], revision);
+    let (status, current) = send(
+        app,
+        "POST",
+        &retry,
+        Some(alice),
+        Some(json!({"mode":"current_saved"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &retry,
+            Some(alice),
+            Some(previous_mode.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        await_execution(app, alice, &flow, &current["trace_id"]).await["status"],
+        "completed"
+    );
+
+    let (status, pinned) = send(
+        app,
+        "POST",
+        &retry,
+        Some(alice),
+        Some(previous_mode.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{pinned}");
+    assert_eq!(pinned["mode"], "previous_revision");
+    assert_eq!(pinned["retry_of"], failed["id"]);
+    assert_eq!(pinned["retry_revision"], revision);
+    let result = await_execution(app, alice, &flow, &pinned["trace_id"]).await;
+    assert_eq!(result["status"], "error");
+    assert_eq!(result["error"], failed["error"]);
+    assert_eq!(
+        send(app, "GET", &path, Some(alice), None).await.1["canvas_nodes"],
+        edited["canvas_nodes"]
+    );
+
+    for rejected in [
+        json!({"type":"http-request","config":{"url":"https://never-visited.invalid","method":"POST"}}),
+        json!({"type":"function","config":{"outputValue":"vault:test-retry-must-not-copy"}}),
+        json!({"type":"function","config":{"outputValue":"synthetic private example"}}),
+        json!({"type":"trigger","config":{}}),
+    ] {
+        save_canvas(
+            app,
+            alice,
+            &flow,
+            vec![json!({"id":"forbidden","data":rejected})],
+            vec![],
+        )
+        .await;
+        assert_eq!(
+            send(app, "POST", &start_path, Some(alice), None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Opt-out by default: no automatic input/graph capture, and no attempt
+    // above invoked the rejected workflows.
+    let history = send(app, "GET", &format!("{path}/executions"), Some(alice), None)
+        .await
+        .1;
+    assert_eq!(history["executions"].as_array().unwrap().len(), 4);
+}
+
 async fn check_failed_run_retry(app: &Router, state: &AppState, alice: &str, bob: &str) {
     let flow = create_flow(
         app,
@@ -1251,6 +1417,7 @@ async fn hook_and_flow_ownership_security() {
     let bob = register(&app, "bob").await;
     check_google_sheets_vault_persistence(&app, &alice).await;
     check_failed_run_retry(&app, &state, &alice, &bob).await;
+    check_pinned_retry_revision(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
     check_published_subflows(&app, &state, &alice, &bob).await;

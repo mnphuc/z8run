@@ -471,8 +471,12 @@ impl FlowEngine {
 
     /// Execute a manual queue job using its durable ID as the execution trace.
     pub async fn execute_job_if_idle(&self, flow: Flow, job_id: Uuid) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true, None, Some(job_id))
-            .await
+        self.execute_manual_with_trace_if_idle(flow, job_id).await
+    }
+
+    /// Execute an input-free manual run with a trace reserved by its caller.
+    pub async fn execute_manual_with_trace_if_idle(&self, flow: Flow, trace: Uuid) -> Z8Result<Uuid> {
+        self.execute_inner(flow, None, true, None, Some(trace)).await
     }
 
     async fn execute_inner(

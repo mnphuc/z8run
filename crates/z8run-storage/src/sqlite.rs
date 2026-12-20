@@ -420,6 +420,34 @@ impl ExecutionRepository for SqliteStorage {
         Ok(id)
     }
 
+    async fn remember_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+        revision: &crate::retry_revision::RetryRevision,
+    ) -> Result<bool, StorageError> {
+        crate::retry_revision::remember_sqlite(&self.pool, flow, owner, trace, revision).await
+    }
+
+    async fn load_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+    ) -> Result<Option<crate::retry_revision::RetryRevision>, StorageError> {
+        crate::retry_revision::load_sqlite(&self.pool, flow, owner, trace).await
+    }
+
+    async fn forget_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+    ) -> Result<(), StorageError> {
+        crate::retry_revision::forget_sqlite(&self.pool, flow, owner, trace).await
+    }
+
     async fn record_completion(
         &self,
         execution_id: Uuid,

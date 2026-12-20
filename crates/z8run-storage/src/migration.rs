@@ -328,6 +328,18 @@ CREATE INDEX IF NOT EXISTS idx_workflow_jobs_expiry ON workflow_jobs(state, leas
 CREATE INDEX IF NOT EXISTS idx_workflow_jobs_flow_id ON workflow_jobs(flow_id);
 "#;
 
+// Opt-in projections of static manual graphs, not execution payloads.
+const RETRY_REVISION_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS retry_revisions (
+    trace_id TEXT PRIMARY KEY,
+    flow_id TEXT NOT NULL REFERENCES flows(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    graph TEXT NOT NULL CHECK (length(graph) <= 65536)
+);
+CREATE INDEX IF NOT EXISTS idx_retry_revision_flow ON retry_revisions(flow_id, owner_id, trace_id);
+"#;
+
 /// Run migrations on a PostgreSQL pool.
 pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> {
     tracing::info!("Checking PostgreSQL migrations...");
@@ -507,6 +519,18 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
         .execute(&mut *tx)
         .await?;
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (8, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
+    let applied_v9: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 9")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v9.is_none() {
+        for statement in split_statements(RETRY_REVISION_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (9, NOW())")
             .execute(&mut *tx)
             .await?;
     }
@@ -690,6 +714,23 @@ pub async fn run_sqlite_migrations(pool: &sqlx::SqlitePool) -> Result<(), Storag
             sqlx::query(&statement).execute(&mut *tx).await?;
         }
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    // Version 8 is PostgreSQL-only (shared worker claim serialization).
+    let mut tx = pool.begin().await?;
+    let applied_v9: Option<(i64,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 9")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v9.is_none() {
+        for statement in split_statements(RETRY_REVISION_MIGRATION) {
+            sqlx::query(&statement).execute(&mut *tx).await?;
+        }
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)")
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;

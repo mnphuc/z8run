@@ -12,6 +12,7 @@ mod error_workflow;
 pub mod execution_recorder;
 pub mod hook_limits;
 mod job_worker;
+mod pinned_retry;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;

@@ -604,11 +604,18 @@ async fn delete_flow(
     })))
 }
 
+#[derive(serde::Deserialize)]
+struct StartOptions {
+    #[serde(default)]
+    capture_retry_revision: bool,
+}
+
 /// POST /api/v1/flows/:id/start
 async fn start_flow(
     State(state): State<Arc<AppState>>,
     axum::Extension(claims): axum::Extension<Claims>,
     Path(id): Path<Uuid>,
+    Query(options): Query<StartOptions>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut stored_flow = state
         .storage
@@ -618,7 +625,12 @@ async fn start_flow(
 
     let hook_routes = collect_hook_routes(&stored_flow)?;
     let has_input_nodes = !hook_routes.is_empty();
-    let (exec_flow, id_map) = if has_input_nodes {
+    if has_input_nodes && options.capture_retry_revision {
+        return Err(ApiError::bad_request("Webhook starts cannot capture a retry revision"));
+    }
+    let (exec_flow, id_map) = if options.capture_retry_revision {
+        crate::pinned_retry::prepare(&stored_flow, claims.sub).await?
+    } else if has_input_nodes {
         crate::subflows::prepare_publication(&mut stored_flow, claims.sub, state.storage.as_ref())
             .await?
     } else {
@@ -675,17 +687,22 @@ async fn start_flow(
             .map_err(ApiError::from)?;
         state.hook_limits.release(id);
 
-        let trace_id = state
-            .engine
-            .execute(exec_flow)
-            .await
-            .map_err(ApiError::from)?;
-        Ok(Json(serde_json::json!({
+        let revision = stored_flow.updated_at.to_rfc3339();
+        let trace_id = if options.capture_retry_revision {
+            crate::pinned_retry::start(&state, exec_flow, claims.sub, &revision).await?
+        } else {
+            state.engine.execute(exec_flow).await.map_err(ApiError::from)?
+        };
+        let mut started = serde_json::json!({
             "flow_id": id.to_string(),
             "trace_id": trace_id.to_string(),
             "status": "running",
             "node_map": node_map,
-        })))
+        });
+        if options.capture_retry_revision {
+            started["retry_revision"] = revision.into();
+        }
+        Ok(Json(started))
     }
 }
 
@@ -1110,6 +1127,7 @@ async fn get_executions(
 #[serde(rename_all = "snake_case")]
 enum RetryMode {
     CurrentSaved,
+    PreviousRevision,
 }
 
 #[derive(serde::Deserialize)]
@@ -1118,15 +1136,13 @@ struct RetryExecutionRequest {
     mode: RetryMode,
 }
 
-/// Retry a recent failure from the beginning, using the explicitly selected
-/// current saved canvas. Historical payloads/credentials are never replayed.
+/// Explicitly retry a recent input-free failure from the beginning.
+/// Historical payloads and credentials are never replayed.
 async fn retry_execution(
     State(state): State<Arc<AppState>>,
     axum::Extension(claims): axum::Extension<Claims>,
     Path((flow_id, execution_id)): Path<(Uuid, Uuid)>,
-    Json(RetryExecutionRequest {
-        mode: RetryMode::CurrentSaved,
-    }): Json<RetryExecutionRequest>,
+    Json(RetryExecutionRequest { mode }): Json<RetryExecutionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let stored = state.storage.get_flow_for_user(flow_id, claims.sub).await?;
     let previous = state
@@ -1145,6 +1161,20 @@ async fn retry_execution(
         return Err(ApiError::conflict(
             "Deployed webhook flows cannot be retried",
         ));
+    }
+
+    if matches!(mode, RetryMode::PreviousRevision) {
+        let (flow, revision) =
+            crate::pinned_retry::previous(&state, flow_id, claims.sub, previous.trace_id).await?;
+        let trace_id = crate::pinned_retry::start(&state, flow, claims.sub, &revision).await?;
+        return Ok(Json(serde_json::json!({
+            "flow_id": flow_id,
+            "retry_of": execution_id,
+            "trace_id": trace_id,
+            "mode": "previous_revision",
+            "retry_revision": revision,
+            "status": "running",
+        })));
     }
 
     let (flow, _) = crate::subflows::compile_manual(

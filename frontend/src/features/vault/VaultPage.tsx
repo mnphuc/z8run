@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { GoogleConnectPanel } from "./GoogleConnectPanel";
 
 export function VaultPage() {
   const navigate = useNavigate();
@@ -200,6 +201,8 @@ export function VaultPage() {
             Add Secret
           </button>
         </div>
+
+        <GoogleConnectPanel />
 
         {/* Error banner */}
         {error && (

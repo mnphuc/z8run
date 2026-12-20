@@ -7,8 +7,10 @@ import { convertN8nExport } from "./convert-n8n.mjs";
 
 const fixture = new URL("./fixtures/n8n-webhook.json", import.meta.url);
 const editFieldsFixture = new URL("./fixtures/n8n-webhook-edit-fields.json", import.meta.url);
+const projectionFixture = new URL("./fixtures/n8n-webhook-projection.json", import.meta.url);
 const example = () => JSON.parse(readFileSync(fixture, "utf8"));
 const editFieldsExample = () => JSON.parse(readFileSync(editFieldsFixture, "utf8"));
+const projectionExample = () => JSON.parse(readFileSync(projectionFixture, "utf8"));
 
 test("converts a static webhook into a connected z8run canvas", () => {
   const result = convertN8nExport(example());
@@ -67,7 +69,7 @@ test("rejects Edit Fields semantics that cannot be preserved", () => {
     [(w) => { assignments(w)[0].name = "__proto__"; }, /field names/],
     [(w) => { assignments(w)[0].name = assignments(w)[1].name; }, /field names/],
     [(w) => { w.nodes[1].parameters.includeOtherFields = true; }, /retained input/],
-    [(w) => { w.nodes[1].parameters.mode = "raw"; }, /manual assignments/],
+    [(w) => { w.nodes[1].parameters.mode = "raw"; }, /one fixed body field/],
     [(w) => { w.nodes[1].parameters.options.ignoreConversionErrors = true; }, /custom options/],
     [(w) => { w.nodes[1].typeVersion = 3.2; }, /versions 3.3/],
     [(w) => { w.nodes[2].parameters.respondWith = "allIncomingItems"; }, /First Incoming Item/],
@@ -109,9 +111,50 @@ test("accepts Webhook 2.2 and 2.3 only in the unchanged fixed unauthenticated sl
   }
 });
 
-test("CLI emits exactly the import document for either slice", () => {
+test("translates a single fixed JSON projection to a Mapper without preserving expressions", () => {
+  const result = convertN8nExport(projectionExample());
+  const node = result.flow.canvas_nodes[1];
+  assert.equal(node.data.type, "mapper");
+  assert.deepEqual(node.data.config, {
+    mappings: [{ from: "body.value", to: "result", default: null }], passThrough: false,
+  });
+  assert.ok(!JSON.stringify(result).includes("$json"));
+});
+
+test("refuses any dynamic behavior beyond one exact data path", () => {
+  const cases = [
+    '={{ ({ "result": $json.body?.value || null }) }}',
+    '={{ ({ "result": $json.body?.value ?? (1+1) }) }}',
+    '={{ ({ "result": $json.body?.value?.nested ?? null }) }}',
+    '={{ ({ "result": $json.body?.value ?? null, "extra": 1 }) }}',
+    '={{ ({ "result": $json.body?.constructor ?? null }) }}',
+    '={{ ({ "result": $json.body?.length ?? null }) }}',
+    '={{ ({ "__proto__": $json.body?.value ?? null }) }}',
+    '={{ ({ "result": $json.query?.value ?? null }) }}',
+    '={{ ({ "result": $json.body?.value ?? null }) }}suffix',
+  ];
+  for (const jsonOutput of cases) {
+    const workflow = projectionExample();
+    workflow.nodes[1].parameters.jsonOutput = jsonOutput;
+    assert.throws(() => convertN8nExport(workflow), /one fixed body field/);
+  }
+  for (const mutate of [
+    (w) => { w.nodes[1].parameters.includeOtherFields = true; },
+    (w) => { w.nodes[1].parameters.options.dotNotation = false; },
+    (w) => { w.nodes[1].typeVersion = 3.4; },
+  ]) {
+    const workflow = projectionExample();
+    mutate(workflow);
+    assert.throws(() => convertN8nExport(workflow), /one fixed body field/);
+  }
+  const workflow = projectionExample();
+  workflow.nodes[0].parameters.httpMethod = "GET";
+  assert.throws(() => convertN8nExport(workflow), /requires a POST webhook/);
+});
+
+test("CLI emits exactly the import document for each supported slice", () => {
   const converter = fileURLToPath(new URL("./convert-n8n.mjs", import.meta.url));
-  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample]]) {
+  for (const [file, sample] of [[fixture, example], [editFieldsFixture, editFieldsExample], [projectionFixture, projectionExample]]) {
     const result = spawnSync(process.execPath, [converter, fileURLToPath(file)], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), convertN8nExport(sample()));

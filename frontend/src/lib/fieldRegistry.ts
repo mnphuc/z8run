@@ -211,6 +211,12 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
       { value: "FORMULA", label: "Formulas" },
     ],
   },
+  "google-sheets:connectionId": {
+    type: "text",
+    placeholder: "Google connection ID from Vault → Google Connect",
+    hint: "Manual Start only. Clear the separate token field when using a connection ID.",
+    mono: true,
+  },
   "google-sheets:token": {
     type: "text",
     placeholder: "vault:google-sheets-read",
@@ -252,6 +258,12 @@ export const FIELD_REGISTRY: Record<FieldKey, FieldDescriptor> = {
   "google-calendar:pageToken": {
     type: "text",
     hint: "Optional nextPageToken from a previous result with the same filters.",
+    mono: true,
+  },
+  "google-calendar:connectionId": {
+    type: "text",
+    placeholder: "Google connection ID from Vault → Google Connect",
+    hint: "Manual Start only. Clear the separate token field when using a connection ID.",
     mono: true,
   },
   "google-calendar:token": {

@@ -10,8 +10,10 @@ mod drafts;
 pub mod error;
 mod error_workflow;
 pub mod execution_recorder;
+mod google_connect;
 pub mod hook_limits;
 mod job_worker;
+mod pinned_retry;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;
@@ -77,10 +79,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     rate_limit::init_rate_limiters();
 
     // Protected API routes with JWT middleware + API rate limit
-    let protected_api = routes::api_routes().layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        auth::jwt_middleware,
-    ));
+    let protected_api = routes::api_routes()
+        .merge(google_connect::protected_routes())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::jwt_middleware,
+        ));
 
     // Auth routes: public (/register, /login) + protected (/me)
     // Auth routes get stricter rate limiting
@@ -119,7 +123,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
     let router = router.fallback(ui::serve);
 
     router
-        .layer(build_cors_layer())
         .layer(TraceLayer::new_for_http())
+        .merge(google_connect::callback_routes(state.clone()))
+        .layer(build_cors_layer())
         .with_state(state)
 }

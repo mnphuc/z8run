@@ -41,6 +41,27 @@ const position = (node, fallback) => {
   return fallback;
 };
 
+// A grammar, not an expression evaluator. Accept one own JSON body key,
+// projected to one flat output key, with explicit null fallback.
+// Exclude inherited JavaScript names: z8run's Mapper only reads JSON data.
+const inheritedKeys = new Set([Object, Array, String, Number, Boolean]
+  .flatMap((type) => Object.getOwnPropertyNames(type.prototype)));
+const fixedProjection = /^=\{\{\s*\(\s*\{\s*"([a-zA-Z_][a-zA-Z0-9_-]{0,63})"\s*:\s*\$json\.body\?\.([a-zA-Z_][a-zA-Z0-9_]{0,63})\s*\?\?\s*null\s*\}\s*\)\s*\}\}$/;
+const jsReservedKeys = ["__proto__", "constructor", "prototype"];
+
+function convertFieldProjection(node) {
+  const p = node.parameters;
+  const parsed = typeof p.jsonOutput === "string" && p.jsonOutput.length <= 512
+    ? fixedProjection.exec(p.jsonOutput) : null;
+  if (node.typeVersion !== 3.5 || !only(p, ["mode", "jsonOutput", "includeOtherFields", "options"])
+      || !(p.includeOtherFields === undefined || p.includeOtherFields === false)
+      || !empty(p.options) || !parsed || parsed[0].length !== p.jsonOutput.length
+      || jsReservedKeys.includes(parsed[1]) || jsReservedKeys.includes(parsed[2]) || inheritedKeys.has(parsed[2])) {
+    fail("Edit Fields JSON mode supports only one fixed body field with a null fallback and no extra options.");
+  }
+  return { mappings: [{ from: "body." + parsed[2], to: parsed[1], default: null }], passThrough: false };
+}
+
 function convertEditFields(node) {
   const p = node.parameters;
   if (![3.3, 3.4, 3.5].includes(node.typeVersion)
@@ -57,7 +78,7 @@ function convertEditFields(node) {
   for (const entry of p.assignments.assignments) {
     if (!only(entry, ["id", "name", "type", "value"])
         || typeof entry.name !== "string" || !/^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/.test(entry.name)
-        || ["__proto__", "constructor", "prototype"].includes(entry.name) || names.has(entry.name)) {
+        || jsReservedKeys.includes(entry.name) || names.has(entry.name)) {
       fail("Edit Fields needs unique, simple top-level field names.");
     }
     if (!["string", "number", "boolean"].includes(entry.type) || typeof entry.value !== entry.type
@@ -90,8 +111,8 @@ function validateLine(connections, chain) {
   }
 }
 
-// Two narrow linear slices: literal JSON response, or fixed Edit Fields
-// followed by the first incoming JSON item. No partial imports.
+// Narrow linear slices: literal JSON, fixed Edit Fields, or a single body
+// field projection. No partial imports or arbitrary expression evaluation.
 export function convertN8nExport(workflow) {
   if (!isObject(workflow) || typeof workflow.name !== "string" || !workflow.name.trim()
       || !Array.isArray(workflow.nodes) || ![2, 3].includes(workflow.nodes.length)
@@ -130,21 +151,30 @@ export function convertN8nExport(workflow) {
       || statusCode < 200 || statusCode > 599 || [204, 205, 304].includes(statusCode)) {
     fail("Response must use a final HTTP status that permits a body and no extra options.");
   }
-  let body;
+  let transform;
   if (set) {
     if (!only(rp, ["respondWith", "options"]) || rp.respondWith !== "firstIncomingItem") {
       fail("Edit Fields must feed a response using First Incoming Item.");
     }
-    body = convertEditFields(set);
+    if (set.parameters.mode === "raw") {
+      if (wp.httpMethod !== "POST") fail("The fixed body field projection requires a POST webhook.");
+      transform = { type: "mapper", icon: "ArrowRightLeft",
+        config: convertFieldProjection(set), outputs: [port("output", "Output", "object")] };
+    } else {
+      transform = { type: "function", icon: "Code",
+        config: { outputValue: convertEditFields(set) }, outputs: [output] };
+    }
     validateLine(workflow.connections, [hook, set, reply]);
   } else {
     if (!only(rp, ["respondWith", "responseBody", "options"]) || rp.respondWith !== "json"
         || typeof rp.responseBody !== "string") {
       fail("Response must use literal JSON.");
     }
+    let body;
     try { body = JSON.parse(rp.responseBody); } catch { fail("Invalid literal JSON response."); }
     if (!isObject(body)) fail("Response must be a JSON object.");
     validateStatic(body);
+    transform = { type: "function", icon: "Code", config: { outputValue: body }, outputs: [output] };
     validateLine(workflow.connections, [hook, reply]);
   }
 
@@ -161,8 +191,8 @@ export function convertN8nExport(workflow) {
       canvas_nodes: [
         makeNode("n8n-hook", hook.name, "webhook-trigger", "input", "Webhook", start, [], [port("output", "Output", "object")],
           { method: wp.httpMethod ?? "GET", path: `/${wp.path}`, authType: "none", responseMode: "last_node" }),
-        makeNode("n8n-body", set?.name ?? "Set response JSON", "function", "process", "Code",
-          set ? position(set, middle) : middle, [input], [output], { outputValue: body }),
+        makeNode("n8n-body", set?.name ?? "Set response JSON", transform.type, "process", transform.icon,
+          set ? position(set, middle) : middle, [input], transform.outputs, transform.config),
         makeNode("n8n-response", reply.name, "http-out", "output", "Send", end, [input], [], { statusCode }),
       ],
       canvas_edges: [makeEdge("n8n-hook", "n8n-body"), makeEdge("n8n-body", "n8n-response")],

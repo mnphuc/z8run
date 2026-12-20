@@ -5,10 +5,12 @@
 //! transparent to the rest of the system.
 
 pub mod credential_vault;
+pub mod interval_schedules;
 pub mod job_queue;
 pub mod migration;
 pub mod postgres;
 pub mod repository;
+pub mod retry_revision;
 pub mod sqlite;
 
 use thiserror::Error;

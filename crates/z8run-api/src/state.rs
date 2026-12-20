@@ -22,6 +22,7 @@ pub struct AppState {
     pub executions: Arc<dyn ExecutionRepository>,
     /// Opt-in durable manual execution queue.
     pub(crate) job_queue: Option<Arc<dyn JobQueue>>,
+    pub(crate) google_connect: Option<Arc<crate::google_connect::GoogleConnect>>,
     pub(crate) draft_model: Option<Arc<dyn crate::draft_model::DraftModel>>,
     pub(crate) draft_slots: tokio::sync::Semaphore,
     job_worker_started: AtomicBool,
@@ -74,6 +75,16 @@ impl AppState {
             user_storage,
             executions,
             job_queue: None,
+            google_connect: crate::google_connect::GoogleConnect::from_env()
+                .unwrap_or_else(|reason| {
+                    tracing::warn!(reason, "Google Connect remains disabled");
+                    None
+                })
+                .map(|connect| {
+                    let connect = Arc::new(connect);
+                    connect.spawn_pruner();
+                    connect
+                }),
             draft_model: None,
             draft_slots: tokio::sync::Semaphore::new(4),
             job_worker_started: AtomicBool::new(false),

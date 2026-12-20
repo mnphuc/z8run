@@ -153,6 +153,31 @@ pub trait ExecutionRepository: Send + Sync {
         no_trigger_payload: bool,
     ) -> Result<Uuid, StorageError>;
 
+    /// Store the immutable, opt-in manual graph bound to its owner and trace.
+    async fn remember_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+        revision: &crate::retry_revision::RetryRevision,
+    ) -> Result<bool, StorageError>;
+
+    /// Look up a retained snapshot without returning it through history.
+    async fn load_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+    ) -> Result<Option<crate::retry_revision::RetryRevision>, StorageError>;
+
+    /// Discard a staged snapshot when the engine rejects the start.
+    async fn forget_retry_revision(
+        &self,
+        flow: Uuid,
+        owner: Uuid,
+        trace: Uuid,
+    ) -> Result<(), StorageError>;
+
     /// Records the end of an execution (`completed`, `error` or `stopped`).
     /// Only a `running` execution is updated, so a late or duplicate event
     /// can't overwrite a terminal state.

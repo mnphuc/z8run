@@ -1,0 +1,107 @@
+name: Windows trial release
+
+on:
+  push:
+    branches: [release/windows-v0.2.1-rc.2]
+    paths: [.github/workflows/windows-trial-release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial-v0.2.1-rc.2
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build and smoke-test Windows x86_64
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BIN: target/x86_64-pc-windows-msvc/release/z8run.exe
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: 1e7e45995c75266716eb28fa463f9d0768e8e60a
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build web UI
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: x86_64-pc-windows-msvc-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build release binary
+        run: cargo build --locked --release --bin z8run --features embed-ui --target x86_64-pc-windows-msvc
+
+      # Start the real artifact with no configuration and check that both
+      # the API and the embedded editor answer.
+      - name: Smoke test
+        env:
+          Z8_NO_BROWSER: "1"
+        run: |
+          "$BIN" --version
+          # Relative paths: the same for bash and the native binary on Windows.
+          "$BIN" --data-dir z8-smoke serve --bind 127.0.0.1 --port 7799 > z8-smoke.log 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:7799/api/v1/health && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:7799/ | grep -q '<div id="root">'
+          curl -fsS -o /dev/null http://127.0.0.1:7799/flows/smoke
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7799/api/v1/nope)" = 404
+          test -s z8-smoke/secrets/jwt.key
+          kill "$pid" || true
+
+      - name: Show server log
+        if: failure()
+        run: cat z8-smoke.log || true
+
+      - name: Test LLM workflow error routing and model responses
+        run: |
+          node scripts/smoke-ai-runtime.mjs "$BIN"
+          node scripts/smoke-ai-runtime-providers.mjs "$BIN"
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp "$BIN" dist/z8run.exe
+          (cd dist && 7z a -tzip z8run-windows-x86_64.zip z8run.exe > /dev/null && rm z8run.exe)
+          file=z8run-windows-x86_64.zip
+          cd dist
+          if command -v sha256sum > /dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
+          cat "$file.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: z8run-windows-x86_64
+          path: dist/
+

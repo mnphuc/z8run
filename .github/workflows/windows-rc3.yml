@@ -1,0 +1,194 @@
+name: Windows RC3
+
+on:
+  push:
+    branches: [release/windows-v0.2.1-rc.3]
+    paths: [.github/workflows/windows-rc3.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-trial-v0.2.1-rc.3
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build and smoke-test Windows x86_64
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BIN: target/x86_64-pc-windows-msvc/release/z8run.exe
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          ref: 50fdbf8dfd32c2cce9bb29f62898bd01131a91c7
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build web UI
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: x86_64-pc-windows-msvc-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build release binary
+        run: cargo build --locked --release --bin z8run --features embed-ui --target x86_64-pc-windows-msvc
+
+      # Start the real artifact with no configuration and check that both
+      # the API and the embedded editor answer.
+      - name: Smoke test
+        env:
+          Z8_NO_BROWSER: "1"
+        run: |
+          "$BIN" --version
+          # Relative paths: the same for bash and the native binary on Windows.
+          "$BIN" --data-dir z8-smoke serve --bind 127.0.0.1 --port 7799 > z8-smoke.log 2>&1 &
+          pid=$!
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:7799/api/v1/health && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:7799/ | grep -q '<div id="root">'
+          curl -fsS -o /dev/null http://127.0.0.1:7799/flows/smoke
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7799/api/v1/nope)" = 404
+          test -s z8-smoke/secrets/jwt.key
+          kill "$pid" || true
+
+      - name: Show server log
+        if: failure()
+        run: cat z8-smoke.log || true
+
+      - name: Test LLM workflow error routing and model responses
+        run: |
+          node scripts/smoke-ai-runtime.mjs "$BIN"
+          node scripts/smoke-ai-runtime-providers.mjs "$BIN"
+
+      - name: Test native workflow nodes and n8n import
+        run: |
+          node scripts/smoke-limit-parity.mjs "$BIN"
+          node scripts/smoke-merge-append.mjs "$BIN"
+          node scripts/smoke-remove-duplicates.mjs "$BIN"
+          node scripts/smoke-n8n-migration.mjs "$BIN" --native
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp "$BIN" dist/z8run.exe
+          (cd dist && 7z a -tzip z8run-windows-x86_64.zip z8run.exe > /dev/null && rm z8run.exe)
+          file=z8run-windows-x86_64.zip
+          cd dist
+          if command -v sha256sum > /dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi > "$file.sha256"
+          cat "$file.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: z8run-windows-x86_64
+          path: dist/
+
+
+  publish:
+    name: Verify and publish Windows prerelease
+    if: github.repository == 'mnphuc/z8run'
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API_REPO: repos/mnphuc/z8run
+      SOURCE_SHA: 50fdbf8dfd32c2cce9bb29f62898bd01131a91c7
+      TAG: v0.2.1-rc.3
+      ZIP: z8run-windows-x86_64.zip
+    steps:
+      - name: Download tested archive from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: z8run-windows-x86_64
+          path: verified
+      - name: Check archive and ensure release tag is unused
+        working-directory: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --strict --check "$ZIP.sha256"
+          unzip -t "$ZIP"
+          test "$(unzip -Z1 "$ZIP")" = z8run.exe
+          if existing=$(gh api "$API_REPO/git/ref/tags/$TAG" 2>&1); then
+            echo "::error::Tag is already in use"
+            exit 1
+          elif ! grep -q 'HTTP 404' <<< "$existing"; then
+            echo "::error::Could not check release tag"
+            exit 1
+          fi
+          existing=$(gh api --paginate --slurp "$API_REPO/releases?per_page=100")
+          jq -e --arg tag "$TAG" --arg name "z8run $TAG (Windows trial)" 'map(.[]) | all(.tag_name != $tag and .name != $name)' <<< "$existing" >/dev/null
+      - name: Stage verified Windows prerelease
+        id: draft
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.2.1-rc.3
+          target_commitish: 50fdbf8dfd32c2cce9bb29f62898bd01131a91c7
+          draft: true
+          prerelease: true
+          fail_on_unmatched_files: true
+          name: z8run v0.2.1-rc.3 (Windows trial)
+          body: |
+            Portable Windows x86_64 trial from 50fdbf8dfd32c2cce9bb29f62898bd01131a91c7. Extract the ZIP and run z8run.exe. The binary includes the editor.
+            New in this trial: per-account AI draft configuration, the Vietnamese/English workflow editor, live JSON Input/Parameters/Output tabs, native Limit, Split Out, Merge Append, Remove Duplicates, and scoped n8n CLI import.
+            Local testing only. Do not use with production data or expose publicly: dependency audit reports RUSTSEC-2026-0459 (SQLite) and RUSTSEC-2026-0382 (MQTT TLS dependency).
+            No Docker image, crates, or production deployment.
+          files: |
+            verified/z8run-windows-x86_64.zip
+            verified/z8run-windows-x86_64.zip.sha256
+      - name: Verify uploaded files, then publish
+        working-directory: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=$(gh api --paginate --slurp "$API_REPO/releases?per_page=100" |
+            jq -ce --arg name "z8run $TAG (Windows trial)" --arg sha "$SOURCE_SHA" '
+              map(.[]) | map(select(.name == $name and .target_commitish == $sha and .draft == true)) |
+              select(length == 1) | .[0]')
+          jq -e --arg zip "$ZIP" '([.assets[] | select(.state == "uploaded") | .name] | sort) == ([$zip, ($zip + ".sha256")] | sort)' <<< "$draft" >/dev/null
+          for name in "$ZIP" "$ZIP.sha256"; do
+            local_digest=$(sha256sum "$name" | cut -d ' ' -f1)
+            remote_digest=$(jq -r --arg file "$name" '.assets[] | select(.name == $file) | .digest // ""' <<< "$draft")
+            test "sha256:$local_digest" = "$remote_digest"
+          done
+          release_id=$(jq -er '.id' <<< "$draft")
+          published=$(gh api --method PATCH "$API_REPO/releases/$release_id" -f tag_name="$TAG" -f target_commitish="$SOURCE_SHA" -F draft=false -F prerelease=true -f make_latest=false)
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == true and (.assets | length == 2)' <<< "$published" >/dev/null
+          final_ref=$(gh api "$API_REPO/git/ref/tags/$TAG")
+          jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$final_ref" >/dev/null
+          {
+            jq -r '.html_url, (.assets[] | .browser_download_url)' <<< "$published"
+            cat "$ZIP.sha256"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

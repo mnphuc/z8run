@@ -1,5 +1,6 @@
 import { useEngineStore } from "@/hooks/useEngineSocket";
 import type { EngineEvent, NodeInfo } from "@/hooks/useEngineSocket";
+import { type Locale, languageTag, useLocale } from "@/i18n";
 import {
   AlertTriangle,
   ArrowRight,
@@ -170,21 +171,75 @@ const DEFAULT_EVENT: EventDisplay = {
   detail: (e) => e.type,
 };
 
+const eventLabelsVi: Record<string, string> = {
+  routes_registered: "Địa chỉ",
+  flow_started: "Bắt đầu",
+  flow_completed: "Hoàn tất",
+  flow_error: "Lỗi quy trình",
+  flow_stopped: "Đã dừng",
+  node_started: "Chạy node",
+  node_completed: "Xong node",
+  node_skipped: "Bỏ qua",
+  node_error: "Lỗi node",
+  message_sent: "Chuyển dữ liệu",
+  stream_chunk: "Nhận phản hồi",
+};
+
+function detailVi(e: EngineEvent, resolve: ResolveFn): string {
+  const info = e.node_id ? resolve(e.node_id) : undefined;
+  const node = info?.label ?? e.node_id?.substring(0, 8) ?? "?";
+  const duration = e.duration_ms == null ? "" : ` (${e.duration_ms} ms)`;
+  switch (e.type) {
+    case "routes_registered": {
+      const routes = (e as unknown as Record<string, unknown>).routes;
+      return typeof routes === "string" && routes
+        ? `Địa chỉ đã đăng ký:
+${routes}`
+        : "Chưa đăng ký địa chỉ nào";
+    }
+    case "flow_started":
+      return "Đã bắt đầu chạy quy trình";
+    case "flow_completed":
+      return `Quy trình chạy xong${duration}`;
+    case "flow_stopped":
+      return `Quy trình đã dừng${duration}`;
+    case "flow_error":
+      return `Quy trình gặp lỗi: ${e.error ?? "Không rõ nguyên nhân"}`;
+    case "node_started":
+      return `Đang chạy “${node}”`;
+    case "node_completed":
+      return `“${node}” chạy xong${e.duration_us == null ? "" : ` (${(e.duration_us / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} ms)`}`;
+    case "node_skipped":
+      return `Bỏ qua “${node}”`;
+    case "node_error":
+      return `“${node}” gặp lỗi: ${e.error ?? "Không rõ nguyên nhân"}`;
+    case "stream_chunk":
+      return e.done ? "Đã nhận xong phản hồi" : "Đang nhận phản hồi…";
+    default:
+      return (EVENT_CONFIG[e.type] ?? DEFAULT_EVENT).detail(e, resolve);
+  }
+}
+
 /** A single log row - expandable if it has payload data. */
 function LogEntry({
   entry,
   resolve,
+  locale,
 }: {
   entry: { id: number; timestamp: Date; event: EngineEvent };
   resolve: ResolveFn;
+  locale: Locale;
 }) {
   const [open, setOpen] = useState(false);
   const cfg = EVENT_CONFIG[entry.event.type] ?? DEFAULT_EVENT;
   const Icon = cfg.icon;
-  const detail = cfg.detail(entry.event, resolve);
+  const detail =
+    locale === "vi"
+      ? detailVi(entry.event, resolve)
+      : cfg.detail(entry.event, resolve);
   const payload = getEventPayload(entry.event);
   const hasPayload = payload != null;
-  const time = entry.timestamp.toLocaleTimeString("en-US", {
+  const time = entry.timestamp.toLocaleTimeString(languageTag(locale), {
     hour12: false,
     fractionalSecondDigits: 3,
   });
@@ -215,7 +270,9 @@ function LogEntry({
           <Icon size={12} className={`${cfg.color} shrink-0 mt-0.5`} />
         )}
         <span className={`${cfg.color} shrink-0 w-[88px] font-semibold`}>
-          {cfg.label}
+          {locale === "vi"
+            ? (eventLabelsVi[entry.event.type] ?? "Sự kiện")
+            : cfg.label}
         </span>
         <span className="text-slate-300 truncate flex-1">{detail}</span>
         {hasPayload && !open && (
@@ -238,10 +295,13 @@ const DEFAULT_HEIGHT = 224; // ~14rem
 const MAX_HEIGHT = 600;
 
 export function ExecutionLog() {
+  const locale = useLocale();
   const logs = useEngineStore((s) => s.logs);
   const clearLogs = useEngineStore((s) => s.clearLogs);
   const nodeInfoMap = useEngineStore((s) => s.nodeInfoMap);
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(
+    () => !globalThis.matchMedia?.("(max-width: 767px)").matches,
+  );
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
   const scrollRef = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
@@ -301,7 +361,7 @@ export function ExecutionLog() {
         <div
           onMouseDown={onDragStart}
           className="h-1 cursor-ns-resize hover:bg-z8-500/40 transition-colors bg-transparent shrink-0"
-          title="Drag to resize"
+          title={locale === "vi" ? "Kéo để đổi kích thước" : "Drag to resize"}
         />
       )}
 
@@ -313,14 +373,19 @@ export function ExecutionLog() {
           className="flex items-center gap-2 text-xs text-slate-400 hover:text-slate-200 transition-colors"
         >
           {expanded ? <ChevronDown size={12} /> : <ChevronUp size={12} />}
-          <span className="font-medium">Execution Log</span>
+          <span className="font-medium">
+            {locale === "vi" ? "Nhật ký chạy" : "Execution Log"}
+          </span>
           <span className="text-slate-600">({logs.length})</span>
         </button>
         <button
           type="button"
           onClick={clearLogs}
           className="p-1 hover:bg-slate-800 rounded transition-colors"
-          title="Clear logs"
+          title={locale === "vi" ? "Xóa nhật ký trên màn hình" : "Clear logs"}
+          aria-label={
+            locale === "vi" ? "Xóa nhật ký trên màn hình" : "Clear logs"
+          }
         >
           <Trash2 size={12} className="text-slate-500" />
         </button>
@@ -334,7 +399,12 @@ export function ExecutionLog() {
           style={{ height }}
         >
           {logs.map((entry) => (
-            <LogEntry key={entry.id} entry={entry} resolve={resolve} />
+            <LogEntry
+              key={entry.id}
+              entry={entry}
+              resolve={resolve}
+              locale={locale}
+            />
           ))}
         </div>
       )}

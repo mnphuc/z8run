@@ -1,6 +1,7 @@
 import { flowsApi } from "@/api/flows";
 import { Header } from "@/components/layout/Header";
 import { useEngineSocket } from "@/hooks/useEngineSocket";
+import { useLocale } from "@/i18n";
 import { useFlowStore } from "@/stores/flowStore";
 import { findNodeDefinition, usePluginStore } from "@/stores/pluginStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -11,6 +12,7 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from "@xyflow/react";
+import { PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { FlowCanvas } from "./canvas/FlowCanvas";
@@ -23,11 +25,13 @@ import { NodePalette } from "./toolbar/NodePalette";
 /** Inner component that has access to ReactFlow context for Ctrl+S */
 function EditorInner() {
   const { id } = useParams<{ id: string }>();
+  const locale = useLocale();
   const [pinFor, setPinFor] = useState<string>();
   const captureRetryRevision = id !== undefined && pinFor === id;
   const setFlow = useFlowStore((s) => s.setFlow);
   const setLoadError = useFlowStore((s) => s.setLoadError);
   const saveFlow = useFlowStore((s) => s.saveFlow);
+  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const reactFlow = useReactFlow();
 
@@ -102,27 +106,42 @@ function EditorInner() {
   useEngineSocket();
 
   return (
-    <div className="h-screen flex flex-col">
+    <div className="flex h-dvh flex-col">
       <Header
         key={id}
         editorFlowId={id}
         captureRetryRevision={captureRetryRevision}
         onConsumePin={() => setPinFor(undefined)}
+        tools={
+          id && (
+            <fieldset className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <legend className="sr-only">
+                {locale === "vi" ? "Công cụ workflow" : "Workflow tools"}
+              </legend>
+              <button
+                type="button"
+                aria-expanded={sidebarOpen}
+                aria-controls={sidebarOpen ? "node-library" : undefined}
+                onClick={toggleSidebar}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-z8-400"
+              >
+                <PanelLeft size={15} aria-hidden="true" />
+                {locale === "vi" ? "Kho node" : "Node library"}
+              </button>
+              <RetryHistoryDialog key={`history-${id}`} flowId={id} />
+              <DraftDialog key={id} flowId={id} />
+              <PinNextRun
+                flowId={id}
+                checked={captureRetryRevision}
+                onChange={(checked) => setPinFor(checked ? id : undefined)}
+              />
+            </fieldset>
+          )
+        }
       />
-      {id && (
-        <div className="flex flex-wrap items-center justify-end gap-3 border-b px-3 py-1">
-          <PinNextRun
-            flowId={id}
-            checked={captureRetryRevision}
-            onChange={(checked) => setPinFor(checked ? id : undefined)}
-          />
-          <RetryHistoryDialog key={`history-${id}`} flowId={id} />
-          <DraftDialog key={id} flowId={id} />
-        </div>
-      )}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && <NodePalette />}
-        <div className="flex-1 flex flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           <FlowCanvas />
           <ExecutionLog />
         </div>

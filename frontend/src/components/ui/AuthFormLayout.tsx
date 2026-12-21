@@ -1,3 +1,4 @@
+import { LocaleSwitch } from "@/i18n/LocaleSwitch";
 import { Loader2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -6,6 +7,7 @@ import { Link } from "react-router-dom";
 interface AuthFormLayoutProps {
   /** Page heading e.g. "Sign in" or "Create account" */
   title: string;
+  subtitle: string;
   /** Error message to display (if any) */
   error?: string | null;
   /** Form fields and submit button */
@@ -24,6 +26,7 @@ interface AuthFormLayoutProps {
 
 export function AuthFormLayout({
   title,
+  subtitle,
   error,
   children,
   submitLabel,
@@ -36,8 +39,11 @@ export function AuthFormLayout({
   footerLinkTo,
 }: AuthFormLayoutProps) {
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center">
-      <div className="w-full max-w-sm mx-4">
+    <main className="min-h-dvh bg-slate-950 flex items-center justify-center px-4 py-8">
+      <div className="w-full max-w-md">
+        <div className="mb-5 flex justify-end">
+          <LocaleSwitch />
+        </div>
         {/* Logo */}
         <div className="flex items-center justify-center gap-3 mb-8">
           <div className="w-10 h-10 rounded-lg bg-z8-600 flex items-center justify-center">
@@ -45,16 +51,19 @@ export function AuthFormLayout({
           </div>
           <div>
             <h1 className="text-xl font-semibold text-slate-100">z8run</h1>
-            <p className="text-xs text-slate-500">Flow Engine</p>
+            <p className="text-xs text-slate-400">{subtitle}</p>
           </div>
         </div>
 
         {/* Form card */}
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-6">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-2xl shadow-black/25 sm:p-7">
           <h2 className="text-lg font-medium text-slate-200 mb-6">{title}</h2>
 
           {error && (
-            <div className="mb-4 p-3 bg-red-900/30 border border-red-800 rounded-md text-sm text-red-300">
+            <div
+              role="alert"
+              className="mb-4 p-3 bg-red-900/30 border border-red-800 rounded-md text-sm text-red-300"
+            >
               {error}
             </div>
           )}
@@ -85,6 +94,6 @@ export function AuthFormLayout({
           </p>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

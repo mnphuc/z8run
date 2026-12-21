@@ -3,18 +3,20 @@ import { RegisterPage } from "@/features/auth/RegisterPage";
 import { EditorPage } from "@/features/editor/EditorPage";
 import { FlowListPage } from "@/features/flows/FlowListPage";
 import { VaultPage } from "@/features/vault/VaultPage";
+import { useLocale } from "@/i18n";
 import { useAuthStore } from "@/stores/authStore";
 import { useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
+  const locale = useLocale();
   const user = useAuthStore((s) => s.user);
   const initialized = useAuthStore((s) => s.initialized);
   // Wait for the initial session check before deciding.
   if (!initialized) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-500 text-sm">
-        Loading...
+        {locale === "vi" ? "Đang tải…" : "Loading…"}
       </div>
     );
   }

@@ -1,8 +1,10 @@
 import { type DraftPreview, draftApi } from "@/api/drafts";
 import { flowsApi } from "@/api/flows";
+import { useLocale } from "@/i18n";
 import { extractErrorMessage } from "@/lib/extractError";
 import { useFlowStore } from "@/stores/flowStore";
 import * as Dialog from "@radix-ui/react-dialog";
+import { Sparkles } from "lucide-react";
 import { useRef, useState } from "react";
 import { buildDraftReview } from "./draftReview";
 
@@ -11,6 +13,8 @@ type ReviewedPreview = DraftPreview & {
 };
 
 export function DraftDialog({ flowId }: { flowId: string }) {
+  const locale = useLocale();
+  const l = (en: string, vi: string) => (locale === "vi" ? vi : en);
   const [open, setOpen] = useState(false);
   const [instruction, setInstruction] = useState("");
   const [intent, setIntent] = useState<"create" | "repair">("create");
@@ -40,7 +44,12 @@ export function DraftDialog({ flowId }: { flowId: string }) {
     try {
       const saved = await flowsApi.get(flowId);
       if (!mayEdit())
-        throw new Error("Save your local changes before requesting a draft.");
+        throw new Error(
+          l(
+            "Save your local changes before requesting a draft.",
+            "Hãy lưu các thay đổi trước khi yêu cầu tạo bản nháp.",
+          ),
+        );
       const result = await draftApi.generate(flowId, {
         base_updated_at: saved.updated_at,
         instruction: instruction.trim(),
@@ -49,12 +58,20 @@ export function DraftDialog({ flowId }: { flowId: string }) {
       });
       if (result.base_updated_at !== saved.updated_at) {
         throw new Error(
-          "The proposal does not match the saved workflow revision.",
+          l(
+            "The proposal does not match the saved workflow revision.",
+            "Đề xuất không khớp phiên bản workflow đã lưu.",
+          ),
         );
       }
       setPreview({ ...result, summary: buildDraftReview(saved, result) });
     } catch (err) {
-      setError(await extractErrorMessage(err, "Could not generate the draft."));
+      setError(
+        await extractErrorMessage(
+          err,
+          l("Could not generate the draft.", "Không tạo được bản nháp."),
+        ),
+      );
     } finally {
       locked.current = false;
       setBusy(undefined);
@@ -72,7 +89,13 @@ export function DraftDialog({ flowId }: { flowId: string }) {
       window.location.reload();
     } catch (err) {
       setError(
-        await extractErrorMessage(err, "Could not save the reviewed draft."),
+        await extractErrorMessage(
+          err,
+          l(
+            "Could not save the reviewed draft.",
+            "Không lưu được bản nháp đã duyệt.",
+          ),
+        ),
       );
       if ((err as { response?: Response })?.response?.status === 409) {
         setPreview(undefined);
@@ -102,15 +125,19 @@ export function DraftDialog({ flowId }: { flowId: string }) {
       <Dialog.Trigger asChild>
         <button
           type="button"
-          className="rounded border px-3 py-1 text-sm"
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-violet-700 bg-violet-950/50 px-2.5 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-900/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400 disabled:opacity-50"
           disabled={blocked}
           title={
             blocked
-              ? "Save the current workflow before using AI drafts"
+              ? l(
+                  "Save the current workflow before using AI drafts",
+                  "Hãy lưu workflow hiện tại trước khi dùng bản nháp AI",
+                )
               : undefined
           }
         >
-          AI draft
+          <Sparkles size={14} aria-hidden="true" />
+          <span>{l("AI draft", "Bản nháp AI")}</span>
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -123,14 +150,16 @@ export function DraftDialog({ flowId }: { flowId: string }) {
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <Dialog.Title className="text-lg font-semibold">
-            AI workflow draft
+            {l("AI workflow draft", "Bản nháp workflow bằng AI")}
           </Dialog.Title>
           <Dialog.Description className="my-2 text-sm">
-            Preview a replacement for your saved canvas. Saving it won’t run the
-            workflow or update any published webhook.
+            {l(
+              "Preview a replacement for your saved canvas. Saving it won’t run the workflow or update any published webhook.",
+              "Xem trước bản thay thế cho workflow đã lưu. Lưu bản nháp không chạy workflow và không cập nhật webhook đã xuất bản.",
+            )}
           </Dialog.Description>
           <label className="block pt-2 text-sm">
-            Draft mode
+            {l("Draft mode", "Chế độ tạo nháp")}
             <select
               className="ml-2 rounded bg-slate-800 p-1"
               value={intent}
@@ -143,12 +172,16 @@ export function DraftDialog({ flowId }: { flowId: string }) {
                 setConfirmed(false);
               }}
             >
-              <option value="create">Create a replacement</option>
-              <option value="repair">Propose a repair</option>
+              <option value="create">
+                {l("Create a replacement", "Dựng workflow thay thế")}
+              </option>
+              <option value="repair">
+                {l("Propose a repair", "Đề xuất cách sửa lỗi")}
+              </option>
             </select>
           </label>
           <label className="mt-3 block text-sm">
-            Instructions
+            {l("Instructions", "Yêu cầu")}
             <textarea
               className="mt-1 w-full rounded bg-slate-800 p-2"
               rows={3}
@@ -162,10 +195,14 @@ export function DraftDialog({ flowId }: { flowId: string }) {
             />
           </label>
           <p className="mt-1 text-xs text-slate-400">
-            Example: start with a small sample order list, keep rows where
-            status is exactly “paid”, then return the result as JSON text.
+            {l(
+              "Example: start with a small sample order list, keep rows where status is exactly “paid”, then return the result as JSON text.",
+              "Ví dụ: dùng một danh sách đơn hàng mẫu, chỉ giữ các mục có trạng thái đúng bằng “paid”, rồi trả kết quả dạng JSON.",
+            )}
           </p>
-          <p className="text-xs">{bytes} / 2000 bytes</p>
+          <p className="text-xs">
+            {bytes} / 2000 {l("bytes", "byte")}
+          </p>
           <label className="my-3 flex gap-2 text-sm">
             <input
               type="checkbox"
@@ -174,8 +211,10 @@ export function DraftDialog({ flowId }: { flowId: string }) {
               onChange={(event) => setConsent(event.target.checked)}
             />
             <span>
-              Send these instructions to the configured model. Charges may
-              apply. Don’t include secrets or customer data.
+              {l(
+                "Send these instructions to the configured model. Charges may apply. Don’t include secrets or customer data.",
+                "Gửi yêu cầu này đến mô hình AI đã cấu hình. Có thể phát sinh phí. Không nhập thông tin bí mật hoặc dữ liệu khách hàng.",
+              )}
             </span>
           </label>
           <button
@@ -184,51 +223,67 @@ export function DraftDialog({ flowId }: { flowId: string }) {
             disabled={!!busy || blocked || !consent || !bytes || bytes > 2000}
             onClick={() => void generate()}
           >
-            {busy === "generate" ? "Generating…" : "Generate preview"}
+            {busy === "generate"
+              ? l("Generating…", "Đang tạo…")
+              : l("Generate preview", "Tạo bản xem trước")}
           </button>
 
           {preview && (
             <section
-              aria-label="Proposed changes"
+              aria-label={l("Proposed changes", "Thay đổi được đề xuất")}
               className="mt-4 border-t pt-3"
             >
-              <h3 className="font-semibold">Review proposed changes</h3>
+              <h3 className="font-semibold">
+                {l("Review proposed changes", "Xem các thay đổi được đề xuất")}
+              </h3>
               <ul className="my-2 text-sm">
                 <li>
-                  Added nodes: {preview.summary.addedNodes.join(", ") || "None"}
+                  {l("Added nodes:", "Node thêm mới:")}{" "}
+                  {preview.summary.addedNodes.join(", ") ||
+                    l("None", "Không có")}
                 </li>
                 <li>
-                  Updated nodes:{" "}
-                  {preview.summary.updatedNodes.join(", ") || "None"}
+                  {l("Updated nodes:", "Node chỉnh sửa:")}{" "}
+                  {preview.summary.updatedNodes.join(", ") ||
+                    l("None", "Không có")}
                 </li>
                 <li>
-                  Removed nodes:{" "}
-                  {preview.summary.removedNodes.join(", ") || "None"}
+                  {l("Removed nodes:", "Node bị xóa:")}{" "}
+                  {preview.summary.removedNodes.join(", ") ||
+                    l("None", "Không có")}
                 </li>
                 <li>
-                  Connections: {preview.changes.added_edges} added,{" "}
-                  {preview.changes.removed_edges} removed
+                  {l(
+                    `Connections: ${preview.changes.added_edges} added, ${preview.changes.removed_edges} removed`,
+                    `Kết nối: thêm ${preview.changes.added_edges}, xóa ${preview.changes.removed_edges}`,
+                  )}
                 </li>
               </ul>
               {(preview.summary.addedEdges.length > 0 ||
                 preview.summary.removedEdges.length > 0) && (
                 <details className="my-2 text-sm" open>
                   <summary className="cursor-pointer">
-                    Changed connections
+                    {l("Changed connections", "Kết nối thay đổi")}
                   </summary>
                   <ul className="ml-4 list-disc break-words">
                     {preview.summary.addedEdges.map((edge) => (
-                      <li key={`added-${edge}`}>Added: {edge}</li>
+                      <li key={`added-${edge}`}>
+                        {l("Added:", "Đã thêm:")} {edge}
+                      </li>
                     ))}
                     {preview.summary.removedEdges.map((edge) => (
-                      <li key={`removed-${edge}`}>Removed: {edge}</li>
+                      <li key={`removed-${edge}`}>
+                        {l("Removed:", "Đã xóa:")} {edge}
+                      </li>
                     ))}
                   </ul>
                   {preview.changes.removed_edges >
                     preview.summary.removedEdges.length && (
                     <p>
-                      Showing {preview.summary.removedEdges.length} of{" "}
-                      {preview.changes.removed_edges} removed connections.
+                      {l(
+                        `Showing ${preview.summary.removedEdges.length} of ${preview.changes.removed_edges} removed connections.`,
+                        `Đang hiện ${preview.summary.removedEdges.length} trong số ${preview.changes.removed_edges} kết nối đã xóa.`,
+                      )}
                     </p>
                   )}
                 </details>
@@ -243,7 +298,10 @@ export function DraftDialog({ flowId }: { flowId: string }) {
                   checked={confirmed}
                   onChange={(event) => setConfirmed(event.target.checked)}
                 />
-                I reviewed this draft and want to replace the saved canvas.
+                {l(
+                  "I reviewed this draft and want to replace the saved canvas.",
+                  "Tôi đã xem bản nháp và đồng ý thay thế workflow đã lưu.",
+                )}
               </label>
               <button
                 type="button"
@@ -251,7 +309,9 @@ export function DraftDialog({ flowId }: { flowId: string }) {
                 disabled={!!busy || blocked || !confirmed}
                 onClick={() => void apply()}
               >
-                {busy === "apply" ? "Saving…" : "Save reviewed draft"}
+                {busy === "apply"
+                  ? l("Saving…", "Đang lưu…")
+                  : l("Save reviewed draft", "Lưu bản nháp đã duyệt")}
               </button>
             </section>
           )}
@@ -266,7 +326,7 @@ export function DraftDialog({ flowId }: { flowId: string }) {
               className="mt-4 block rounded border px-3 py-1"
               disabled={!!busy}
             >
-              Close
+              {l("Close", "Đóng")}
             </button>
           </Dialog.Close>
         </Dialog.Content>

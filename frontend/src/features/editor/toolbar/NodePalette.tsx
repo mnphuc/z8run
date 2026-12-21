@@ -1,17 +1,61 @@
+import { type Locale, useLocale } from "@/i18n";
 import {
   NODE_CATEGORIES,
   NODE_DEFINITIONS,
   NODE_ICON_MAP,
   type NodeDefinition,
+  createNodeData,
 } from "@/lib/nodeDefinitions";
+import { useFlowStore } from "@/stores/flowStore";
 import { usePluginStore } from "@/stores/pluginStore";
-import { CATEGORY_COLORS, type NodeCategory } from "@/types/flow";
-import { Search } from "lucide-react";
+import { useUIStore } from "@/stores/uiStore";
+import { CATEGORY_COLORS } from "@/types/flow";
+import { useReactFlow, useStore } from "@xyflow/react";
+import { Plus, Search, X } from "lucide-react";
 import { useCallback, useState } from "react";
+import {
+  matchesPalette,
+  paletteCategory,
+  paletteText,
+} from "./nodePaletteLocale";
 
-function PaletteNode({ def }: { def: NodeDefinition }) {
+const copy = {
+  en: {
+    palette: "Node library",
+    add: "Add",
+    close: "Close node library",
+    search: "Search nodes",
+    hint: "Click to add, or drag to the canvas.",
+    empty: "No matching nodes.",
+    pluginError: "Plugins unavailable",
+    retry: "Retry",
+  },
+  vi: {
+    palette: "Kho node",
+    add: "Thêm",
+    close: "Đóng kho node",
+    search: "Tìm node",
+    hint: "Bấm để thêm hoặc kéo vào vùng vẽ.",
+    empty: "Không tìm thấy node phù hợp.",
+    pluginError: "Không tải được tiện ích",
+    retry: "Thử lại",
+  },
+} as const;
+
+function PaletteNode({
+  def,
+  locale,
+  onAdd,
+  ready,
+}: {
+  def: NodeDefinition;
+  locale: Locale;
+  onAdd: (def: NodeDefinition) => void;
+  ready: boolean;
+}) {
   const Icon = NODE_ICON_MAP[def.icon];
   const color = CATEGORY_COLORS[def.category];
+  const { label, description } = paletteText(def, locale);
 
   const onDragStart = useCallback(
     (e: React.DragEvent) => {
@@ -22,115 +66,155 @@ function PaletteNode({ def }: { def: NodeDefinition }) {
   );
 
   return (
-    <div
-      draggable
+    <button
+      type="button"
+      draggable={ready}
       onDragStart={onDragStart}
-      className="flex items-center gap-2.5 px-3 py-2 rounded-md cursor-grab
-        hover:bg-slate-700/50 transition-colors active:cursor-grabbing"
+      onClick={() => onAdd(def)}
+      aria-label={`${copy[locale].add} ${label}`}
+      disabled={!ready}
+      className="group flex w-full items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors hover:border-slate-700 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-z8-400 disabled:opacity-50"
     >
-      <div
-        className="w-7 h-7 rounded flex items-center justify-center flex-shrink-0"
-        style={{ backgroundColor: `${color}20` }}
+      <span
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+        style={{ backgroundColor: `${color}24` }}
       >
-        {Icon && <Icon size={14} className="text-slate-300" />}
-      </div>
-      <div className="min-w-0">
-        <div className="text-xs font-medium text-slate-200 truncate">
-          {def.label}
-        </div>
-        <div className="text-[10px] text-slate-500 truncate">
-          {def.description}
-        </div>
-      </div>
-    </div>
+        {Icon && (
+          <Icon size={15} className="text-slate-200" aria-hidden="true" />
+        )}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-xs font-semibold text-slate-100">
+          {label}
+        </span>
+        <span className="mt-0.5 block text-[10px] leading-4 text-slate-400">
+          {description}
+        </span>
+      </span>
+      <Plus
+        size={14}
+        className="shrink-0 text-z8-300/80 group-hover:text-z8-200"
+        aria-hidden="true"
+      />
+    </button>
   );
 }
 
 export function NodePalette() {
+  const locale = useLocale();
+  const t = copy[locale];
   const [search, setSearch] = useState("");
   const pluginDefinitions = usePluginStore((s) => s.definitions);
   const pluginStatus = usePluginStore((s) => s.status);
   const retryPlugins = usePluginStore((s) => s.load);
+  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
+  const addNode = useFlowStore((s) => s.addNode);
+  const realCanvas = useStore((s) => s.domNode);
+  const ready = useFlowStore((s) => Boolean(s.flowId) && !s.loadError);
+  const reactFlow = useReactFlow();
 
-  const filtered = [...NODE_DEFINITIONS, ...pluginDefinitions].filter(
-    (d) =>
-      d.label.toLowerCase().includes(search.toLowerCase()) ||
-      d.type.toLowerCase().includes(search.toLowerCase()) ||
-      d.description.toLowerCase().includes(search.toLowerCase()),
+  const onAdd = (def: NodeDefinition) => {
+    if (!ready || !realCanvas) return;
+    const rect = realCanvas.getBoundingClientRect();
+    const offset = (useFlowStore.getState().nodes.length % 5) * 28;
+    const pos = reactFlow.screenToFlowPosition({
+      x: rect.left + Math.max(50, rect.width / 2 - 80) + offset,
+      y: rect.top + Math.max(55, rect.height / 2 - 40) + offset,
+    });
+    addNode(def.type, createNodeData(def), pos);
+    if (window.matchMedia("(max-width: 767px)").matches) toggleSidebar();
+  };
+
+  const filtered = [...NODE_DEFINITIONS, ...pluginDefinitions].filter((d) =>
+    matchesPalette(d, search, locale),
   );
-
   const grouped = NODE_CATEGORIES.map((cat) => ({
     ...cat,
     nodes: filtered.filter((d) => d.category === cat.id),
   })).filter((g) => g.nodes.length > 0);
 
   return (
-    <div className="w-[260px] bg-slate-900 border-r border-slate-700 flex flex-col h-full">
-      {/* Header */}
-      <div className="p-3 border-b border-slate-700">
-        <div className="flex items-center gap-2 mb-3">
-          <div className="w-6 h-6 rounded bg-z8-600 flex items-center justify-center">
-            <span className="text-[10px] font-bold text-white">z8</span>
-          </div>
-          <span className="text-sm font-semibold text-slate-200">Nodes</span>
+    <aside
+      id="node-library"
+      aria-label={t.palette}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          toggleSidebar();
+        }
+      }}
+      className="absolute inset-y-0 left-0 z-20 flex h-full w-[min(19rem,90%)] shrink-0 flex-col border-r border-slate-700 bg-slate-900 shadow-2xl shadow-black/40 md:static md:w-[260px] md:shadow-none"
+    >
+      <div className="space-y-2 border-b border-slate-700 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-100">{t.palette}</h2>
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={t.close}
+            className="grid h-8 w-8 place-items-center rounded-md text-slate-300 hover:bg-slate-800 focus-visible:outline focus-visible:outline-z8-400"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
         </div>
         <div className="relative">
           <Search
             size={14}
-            className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
           />
           <input
             id="node-search"
             name="node-search"
-            type="text"
+            type="search"
+            aria-label={t.search}
+            placeholder={t.search}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search nodes..."
-            className="w-full bg-slate-800 border border-slate-700 rounded-md pl-8 pr-3 py-1.5
-              text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-z8-500
-              transition-colors"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-z8-400"
           />
         </div>
+        <p className="text-[10px] text-slate-400">{t.hint}</p>
       </div>
-
-      {/* Node list */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-3">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2">
         {grouped.map((group) => (
-          <div key={group.id}>
-            <div className="flex items-center gap-2 px-2 py-1 mb-1">
-              <div
-                className="w-2 h-2 rounded-full"
-                style={{
-                  backgroundColor: CATEGORY_COLORS[group.id as NodeCategory],
-                }}
+          <section key={group.id}>
+            <h3 className="flex items-center gap-2 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: CATEGORY_COLORS[group.id] }}
               />
-              <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                {group.label}
-              </span>
-            </div>
+              {paletteCategory(group.id, group.label, locale)}
+            </h3>
             {group.nodes.map((def) => (
-              <PaletteNode key={def.type} def={def} />
+              <PaletteNode
+                key={def.type}
+                def={def}
+                locale={locale}
+                onAdd={onAdd}
+                ready={ready && Boolean(realCanvas)}
+              />
             ))}
-          </div>
+          </section>
         ))}
         {grouped.length === 0 && (
-          <div className="text-center text-xs text-slate-600 py-8">
-            No nodes found
-          </div>
+          <output className="block py-8 text-center text-xs text-slate-400">
+            {t.empty}
+          </output>
         )}
         {pluginStatus === "error" && (
-          <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-[10px] text-slate-500">
-            <span>Plugins unavailable</span>
+          <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-slate-400">
+            <span>{t.pluginError}</span>
             <button
               type="button"
               onClick={() => void retryPlugins()}
-              className="text-z8-400 hover:text-z8-300 underline"
+              className="text-z8-300 underline"
             >
-              Retry
+              {t.retry}
             </button>
           </div>
         )}
       </div>
-    </div>
+    </aside>
   );
 }

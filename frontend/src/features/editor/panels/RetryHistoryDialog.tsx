@@ -1,10 +1,17 @@
 import { type RunHistory, retriesApi } from "@/api/retries";
 import { useEngineStore } from "@/hooks/useEngineSocket";
+import { useLocale } from "@/i18n";
 import { extractErrorMessage } from "@/lib/extractError";
 import { useFlowStore } from "@/stores/flowStore";
 import * as Dialog from "@radix-ui/react-dialog";
+import { History } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { canPinRevision, readyRevision, retryStatus } from "./retryReadiness";
+import {
+  canPinRevision,
+  readyRevision,
+  retryStatus,
+  runStatus,
+} from "./retryReadiness";
 
 interface SelectedRevision {
   executionId: string;
@@ -20,6 +27,8 @@ export function PinNextRun({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const locale = useLocale();
+  const l = (en: string, vi: string) => (locale === "vi" ? vi : en);
   const eligible = useFlowStore(
     (state) =>
       state.flowId === flowId &&
@@ -30,20 +39,29 @@ export function PinNextRun({
   );
   return (
     <label
-      className="flex items-center gap-2 text-xs text-slate-300"
-      title="Opt in for one manual run. Stores only an eligible local graph, not runtime data or credentials."
+      className="flex min-h-9 flex-wrap items-center gap-1.5 px-1.5 text-xs text-slate-300"
+      title={l(
+        "Opt in for one manual run. Keeps only the eligible graph, not its run data or credentials.",
+        "Chỉ áp dụng cho một lượt chạy tay. Chỉ giữ sơ đồ workflow đủ điều kiện, không giữ dữ liệu chạy hay thông tin xác thực.",
+      )}
     >
       <input
         type="checkbox"
-        aria-label="Keep revision for next run"
+        aria-label={l(
+          "Keep revision for next run",
+          "Giữ phiên bản cho lượt chạy sau",
+        )}
         checked={checked}
         disabled={!eligible && !checked}
         onChange={(event) => onChange(event.target.checked)}
       />
-      Keep revision for next run
+      {l("Keep revision for next run", "Giữ phiên bản cho lượt chạy sau")}
       {!eligible && checked && (
         <span className="text-amber-300">
-          Turn off to deploy this canvas normally.
+          {l(
+            "Turn off to continue without keeping a revision.",
+            "Tắt tùy chọn để tiếp tục mà không giữ phiên bản.",
+          )}
         </span>
       )}
     </label>
@@ -51,6 +69,8 @@ export function PinNextRun({
 }
 
 export function RetryHistoryDialog({ flowId }: { flowId: string }) {
+  const locale = useLocale();
+  const l = (en: string, vi: string) => (locale === "vi" ? vi : en);
   const [open, setOpen] = useState(false);
   const [history, setHistory] = useState<RunHistory>();
   const [selection, setSelection] = useState<SelectedRevision>();
@@ -82,7 +102,9 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
     } catch (cause) {
       const message = await extractErrorMessage(
         cause,
-        "Could not load run history.",
+        locale === "vi"
+          ? "Không tải được lịch sử chạy."
+          : "Could not load run history.",
       );
       if (id === requests.current) {
         setHistory(undefined);
@@ -90,7 +112,7 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
       }
       return undefined;
     }
-  }, [flowId]);
+  }, [flowId, locale]);
 
   useEffect(() => {
     if (!open) return;
@@ -130,7 +152,10 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
         setSelection(undefined);
         if (latest)
           setError(
-            "This previous revision is no longer available to retry. Run history was refreshed.",
+            l(
+              "This previous revision is no longer available to retry. Run history was refreshed.",
+              "Không thể chạy lại phiên bản này. Lịch sử chạy đã được cập nhật.",
+            ),
           );
         return;
       }
@@ -141,7 +166,10 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
       );
       setPendingTrace(started.trace_id);
       setNotice(
-        "Previous revision started. The current canvas was not changed.",
+        l(
+          "Previous revision started. The current canvas was not changed.",
+          "Đã bắt đầu chạy phiên bản trước. Workflow hiện tại không thay đổi.",
+        ),
       );
       setSelection(undefined);
       await fetchHistory();
@@ -149,15 +177,18 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
       const response = (cause as { response?: Response })?.response;
       const message = await extractErrorMessage(
         cause,
-        "Could not confirm that the previous revision started.",
+        l(
+          "Could not confirm that the previous revision started.",
+          "Chưa xác nhận được là phiên bản trước đã chạy.",
+        ),
       );
       setSelection(undefined);
       const refreshed = await fetchHistory();
       if (response?.status === 409 || response?.status === 404) {
         setError(
           refreshed
-            ? `${message} Check the refreshed run history before trying again.`
-            : `${message} History could not refresh; try Refresh history first.`,
+            ? `${message} ${l("Check the refreshed run history before trying again.", "Xem lại lịch sử đã cập nhật trước khi thử lại.")}`
+            : `${message} ${l("History could not refresh; try Refresh history first.", "Chưa cập nhật được lịch sử. Hãy bấm Làm mới lịch sử trước.")}`,
         );
       } else {
         setError(message);
@@ -186,9 +217,10 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
         <button
           type="button"
           disabled={!loaded}
-          className="rounded border px-3 py-1 text-sm"
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:opacity-50"
         >
-          Run history
+          <History size={14} aria-hidden="true" />
+          {l("Run history", "Lịch sử chạy")}
         </button>
       </Dialog.Trigger>
       <Dialog.Portal>
@@ -201,14 +233,15 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <Dialog.Title className="text-lg font-semibold">
-            Workflow run history
+            {l("Workflow run history", "Lịch sử chạy workflow")}
           </Dialog.Title>
           <Dialog.Description className="my-2 text-sm text-slate-300">
-            Only retained revisions of opted-in, input-free failures can run
-            again. A retry starts from the beginning without changing the saved
-            canvas.
+            {l(
+              "Only retained revisions of opted-in, input-free failures can run again. A retry starts from the beginning without changing the saved canvas.",
+              "Chỉ chạy lại được lượt đã lỗi, không cần dữ liệu đầu vào và có lưu phiên bản. Workflow sẽ chạy lại từ đầu mà không thay đổi bản đã lưu.",
+            )}
           </Dialog.Description>
-          <div className="flex items-center gap-2 py-2">
+          <div className="flex flex-wrap items-center gap-2 py-2">
             <button
               type="button"
               className="rounded border px-3 py-1 text-sm"
@@ -218,7 +251,7 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
                 void fetchHistory();
               }}
             >
-              Refresh history
+              {l("Refresh history", "Làm mới lịch sử")}
             </button>
             <Dialog.Close asChild>
               <button
@@ -226,7 +259,7 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
                 className="rounded border px-3 py-1 text-sm"
                 disabled={busy}
               >
-                Close history
+                {l("Close history", "Đóng lịch sử")}
               </button>
             </Dialog.Close>
           </div>
@@ -242,28 +275,47 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
           )}
           {selection && (
             <section
-              aria-label="Confirm revision retry"
+              aria-label={l(
+                "Confirm revision retry",
+                "Xác nhận chạy lại phiên bản",
+              )}
               className="my-3 rounded border border-amber-600 bg-slate-900 p-3"
             >
-              <h3 className="font-semibold">Run the previous revision?</h3>
+              <h3 className="font-semibold">
+                {l("Run the previous revision?", "Chạy phiên bản trước?")}
+              </h3>
               <p className="my-2 text-sm">
-                Re-run the graph captured at <code>{selection.revision}</code>.
-                This will not use or change today’s saved canvas.
+                {l(
+                  "Re-run the graph captured at",
+                  "Chạy lại phiên bản đã lưu vào",
+                )}{" "}
+                <code>{selection.revision}</code>.{" "}
+                {l(
+                  "This will not use or change the current saved canvas.",
+                  "Không sử dụng hoặc thay đổi workflow đang lưu.",
+                )}
               </p>
               {!canConfirm && !busy && (
                 <p className="text-sm text-amber-300">
-                  That run is no longer eligible. Refresh history and choose
-                  again.
+                  {l(
+                    "That run is no longer eligible. Refresh history and choose again.",
+                    "Lượt này không còn đủ điều kiện chạy lại. Hãy làm mới lịch sử và chọn lại.",
+                  )}
                 </p>
               )}
-              <div className="flex gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-2">
                 <button
                   type="button"
                   className="rounded border border-amber-600 px-3 py-1"
                   disabled={!canConfirm}
                   onClick={() => void start()}
                 >
-                  {busy ? "Checking…" : "Confirm previous revision retry"}
+                  {busy
+                    ? l("Checking…", "Đang kiểm tra…")
+                    : l(
+                        "Confirm previous revision retry",
+                        "Xác nhận chạy lại phiên bản trước",
+                      )}
                 </button>
                 <button
                   type="button"
@@ -271,16 +323,20 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
                   disabled={busy}
                   onClick={() => setSelection(undefined)}
                 >
-                  Cancel retry
+                  {l("Cancel retry", "Hủy chạy lại")}
                 </button>
               </div>
             </section>
           )}
           {!history && !error && (
-            <output className="text-sm">Loading run history…</output>
+            <output className="text-sm">
+              {l("Loading run history…", "Đang tải lịch sử chạy…")}
+            </output>
           )}
           {history?.executions.length === 0 && (
-            <p className="text-sm text-slate-400">No recent runs.</p>
+            <p className="text-sm text-slate-400">
+              {l("No recent runs.", "Chưa có lượt chạy gần đây.")}
+            </p>
           )}
           <ul className="mt-2 space-y-2">
             {history?.executions.map((run) => {
@@ -291,19 +347,24 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
                   key={run.id}
                   className="rounded border border-slate-700 p-2 text-sm"
                 >
-                  <span className="font-medium capitalize">{run.status}</span>
+                  <span className="font-medium capitalize">
+                    {runStatus(run.status, locale)}
+                  </span>
                   <time
                     className="ml-2 text-slate-400"
                     dateTime={run.started_at}
                   >
-                    {new Date(run.started_at).toLocaleString()}
+                    {new Date(run.started_at).toLocaleString(
+                      locale === "vi" ? "vi-VN" : "en",
+                    )}
                   </time>
                   <p className="mt-1 text-slate-300">
-                    {retryStatus(availability)}
+                    {retryStatus(availability, locale)}
                   </p>
                   {availability?.revision && (
                     <p className="text-xs text-slate-400">
-                      Captured revision: <code>{availability.revision}</code>
+                      {l("Captured revision:", "Phiên bản đã lưu:")}{" "}
+                      <code>{availability.revision}</code>
                     </p>
                   )}
                   {revision && (
@@ -316,7 +377,7 @@ export function RetryHistoryDialog({ flowId }: { flowId: string }) {
                         setSelection({ executionId: run.id, revision });
                       }}
                     >
-                      Retry previous revision
+                      {l("Retry previous revision", "Chạy lại phiên bản trước")}
                     </button>
                   )}
                 </li>

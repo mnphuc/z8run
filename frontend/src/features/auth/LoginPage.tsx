@@ -1,11 +1,15 @@
 import { AuthFormLayout } from "@/components/ui/AuthFormLayout";
+import { useLocale } from "@/i18n";
 import { formInputClass, formLabelClass } from "@/lib/styles";
 import { useAuthStore } from "@/stores/authStore";
 import { LogIn } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { authCopy } from "./authCopy";
 
 export function LoginPage() {
+  const locale = useLocale();
+  const t = authCopy[locale];
   const { login, loading, error, user, clearError } = useAuthStore();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
@@ -26,20 +30,21 @@ export function LoginPage() {
 
   return (
     <AuthFormLayout
-      title="Sign in"
-      error={error}
-      submitLabel="Sign in"
-      submitLoadingLabel="Signing in..."
+      title={t.signIn}
+      subtitle={t.engine}
+      error={error ? (locale === "vi" ? t.loginError : error) : null}
+      submitLabel={t.signIn}
+      submitLoadingLabel={t.signingIn}
       submitIcon={LogIn}
       loading={loading}
       onSubmit={handleSubmit}
-      footerText="Don't have an account?"
-      footerLinkText="Create one"
+      footerText={t.noAccount}
+      footerLinkText={t.createOne}
       footerLinkTo="/register"
     >
       <div>
         <label htmlFor="login-email" className={formLabelClass}>
-          Email
+          {t.email}
         </label>
         <input
           id="login-email"
@@ -47,13 +52,14 @@ export function LoginPage() {
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           className={formInputClass}
-          placeholder="you@example.com"
+          placeholder={t.emailExample}
+          autoComplete="email"
           required
         />
       </div>
       <div>
         <label htmlFor="login-password" className={formLabelClass}>
-          Password
+          {t.password}
         </label>
         <input
           id="login-password"
@@ -62,6 +68,7 @@ export function LoginPage() {
           onChange={(e) => setPassword(e.target.value)}
           className={formInputClass}
           placeholder="••••••••"
+          autoComplete="current-password"
           required
         />
       </div>

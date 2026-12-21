@@ -4,6 +4,7 @@ import {
   detectLanguage,
 } from "@/components/ui/CodeEditor";
 import { VaultCredentialField } from "@/components/ui/VaultCredentialField";
+import { useLocale } from "@/i18n";
 import { type FieldDescriptor, lookupField } from "@/lib/fieldRegistry";
 import { useFlowStore } from "@/stores/flowStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -21,6 +22,84 @@ import {
   Zap,
 } from "lucide-react";
 import { NodeTestPanel } from "./NodeTestPanel";
+
+const VI_FIELD_LABELS: Record<string, string> = {
+  action: "Thao tác",
+  url: "URL",
+  method: "Phương thức",
+  headers: "Header",
+  timeout: "Thời gian chờ",
+  bodyPath: "Đường dẫn lấy nội dung",
+  provider: "Nhà cung cấp",
+  model: "Mô hình",
+  apiKey: "Khóa API",
+  baseUrl: "URL gốc",
+  systemPrompt: "Chỉ dẫn hệ thống",
+  maxTokens: "Số token tối đa",
+  temperature: "Độ ngẫu nhiên",
+  vision: "Phân tích ảnh",
+  authType: "Kiểu xác thực",
+  authToken: "Token xác thực",
+  statusCode: "Mã phản hồi",
+  path: "Đường dẫn",
+  responseMode: "Chế độ phản hồi",
+  cron: "Biểu thức cron",
+  timezone: "Múi giờ",
+  interval: "Khoảng lặp",
+  connectionId: "Tài khoản kết nối",
+  token: "Token",
+  limit: "Giới hạn",
+  field: "Trường dữ liệu",
+  value: "Giá trị",
+  unit: "Đơn vị",
+  equals: "Bằng",
+  spreadsheetId: "ID bảng tính",
+  pageId: "ID Trang",
+  query: "Truy vấn",
+};
+
+const configCopy = {
+  en: {
+    close: "Close node settings",
+    name: "Node name",
+    configuration: "Configuration",
+    rules: "Rules",
+    inputs: "Inputs",
+    outputs: "Outputs",
+    response: "Model response mode",
+    automatic: "Automatic (default)",
+    streamed: "Stream model response",
+    full: "Wait for the full model response",
+    responseHint:
+      "Only changes how z8run receives the model response. The next node still receives the full text.",
+    worker:
+      "Text only. Use the isolated worker URL (including /v1) and its bridge token. Keep the model provider API key on the worker.",
+  },
+  vi: {
+    close: "Đóng cấu hình node",
+    name: "Tên node",
+    configuration: "Cấu hình",
+    rules: "Quy tắc",
+    inputs: "Đầu vào",
+    outputs: "Đầu ra",
+    response: "Cách nhận phản hồi từ mô hình",
+    automatic: "Tự động (mặc định)",
+    streamed: "Nhận phản hồi theo từng đoạn",
+    full: "Chờ nhận đủ phản hồi",
+    responseHint:
+      "Chỉ thay đổi cách z8run nhận phản hồi. Node tiếp theo vẫn nhận toàn bộ văn bản.",
+    worker:
+      "Chỉ hỗ trợ văn bản. Dùng URL của worker cách ly (gồm /v1) và token kết nối. Giữ khóa API của nhà cung cấp trên worker.",
+  },
+} as const;
+
+const VI_NODE_STATUS: Record<NodeStatus, string> = {
+  idle: "Chưa chạy",
+  running: "Đang chạy",
+  success: "Thành công",
+  error: "Lỗi",
+  disabled: "Đã tắt",
+};
 
 const STATUS_BADGES: Record<
   NodeStatus,
@@ -2539,6 +2618,8 @@ function SwitchRulesEditor({
 }
 
 export function ConfigPanel() {
+  const locale = useLocale();
+  const text = configCopy[locale];
   const selectedNodeId = useUIStore((s) => s.selectedNodeId);
   const configPanelOpen = useUIStore((s) => s.configPanelOpen);
   const closeConfigPanel = useUIStore((s) => s.closeConfigPanel);
@@ -2584,7 +2665,7 @@ export function ConfigPanel() {
   };
 
   return (
-    <div className="w-[340px] bg-slate-900 border-l border-slate-700 flex flex-col h-full">
+    <div className="absolute inset-y-0 right-0 z-30 flex h-full w-[min(340px,100%)] flex-col border-l border-slate-700 bg-slate-900 shadow-xl shadow-black/40 lg:static lg:shrink-0 lg:shadow-none">
       {/* Header with color accent */}
       <div className="border-b border-slate-700">
         <div className="h-1 w-full" style={{ backgroundColor: color }} />
@@ -2611,6 +2692,7 @@ export function ConfigPanel() {
           <button
             type="button"
             onClick={closeConfigPanel}
+            aria-label={text.close}
             className="p-1.5 hover:bg-slate-700 rounded-lg transition-colors"
           >
             <X size={16} className="text-slate-400" />
@@ -2626,7 +2708,9 @@ export function ConfigPanel() {
               size={12}
               className={status === "running" ? "animate-spin" : ""}
             />
-            <span>{statusBadge.label}</span>
+            <span>
+              {locale === "vi" ? VI_NODE_STATUS[status] : statusBadge.label}
+            </span>
           </div>
         </div>
       </div>
@@ -2639,7 +2723,7 @@ export function ConfigPanel() {
             htmlFor="config-node-name"
             className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1"
           >
-            Node Name
+            {text.name}
           </label>
           <input
             id="config-node-name"
@@ -2661,7 +2745,7 @@ export function ConfigPanel() {
               htmlFor="config-llm-stream"
               className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1"
             >
-              Model response mode
+              {text.response}
             </label>
             <select
               id="config-llm-stream"
@@ -2680,25 +2764,21 @@ export function ConfigPanel() {
                 );
               }}
             >
-              <option value="auto">Automatic (default)</option>
-              <option value="true">Stream model response</option>
-              <option value="false">Wait for the full model response</option>
+              <option value="auto">{text.automatic}</option>
+              <option value="true">{text.streamed}</option>
+              <option value="false">{text.full}</option>
             </select>
             <p
               id="config-llm-stream-hint"
               className="mt-1 text-[11px] text-slate-400"
             >
-              Only changes how z8run receives the model response. The next node
-              still receives the full text.
+              {text.responseHint}
             </p>
           </div>
         )}
 
         {cliWorker && (
-          <p className="text-[11px] text-slate-400">
-            Text only. Set the isolated worker URL (including /v1) and its
-            bridge token. Keep the model provider API key on the worker.
-          </p>
+          <p className="text-[11px] text-slate-400">{text.worker}</p>
         )}
 
         {/* Configuration section */}
@@ -2707,7 +2787,7 @@ export function ConfigPanel() {
             <div className="flex items-center gap-2 mb-2">
               <Settings size={12} className="text-slate-500" />
               <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                Configuration
+                {text.configuration}
               </span>
             </div>
             <div className="space-y-2.5">
@@ -2741,7 +2821,7 @@ export function ConfigPanel() {
                   return (
                     <div key={key}>
                       <span className="text-[10px] font-medium text-slate-400 block mb-1.5">
-                        Rules
+                        {text.rules}
                       </span>
                       <SwitchRulesEditor
                         rules={value as SwitchRule[]}
@@ -2767,7 +2847,9 @@ export function ConfigPanel() {
                       htmlFor={usesNativeInput ? `config-${key}` : undefined}
                       className="text-[10px] font-medium text-slate-400 block mb-1"
                     >
-                      {humanizeKey(key)}
+                      {locale === "vi" && Object.hasOwn(VI_FIELD_LABELS, key)
+                        ? VI_FIELD_LABELS[key]
+                        : humanizeKey(key)}
                     </label>
                     {hasSmartField(key, nodeType) ? (
                       <SmartConfigField

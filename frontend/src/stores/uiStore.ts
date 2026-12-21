@@ -13,7 +13,7 @@ interface UIState {
 }
 
 export const useUIStore = create<UIState>((set) => ({
-  sidebarOpen: true,
+  sidebarOpen: !globalThis.matchMedia?.("(max-width: 767px)").matches,
   configPanelOpen: false,
   selectedNodeId: null,
   theme: "dark",

@@ -1,0 +1,50 @@
+name: Windows RC2 feature audit
+on:
+  push:
+    branches: [dot/windows-rc2-feature-audit]
+    paths: [.github/workflows/windows-rc2-feature-audit.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 1e7e45995c75266716eb28fa463f9d0768e8e60a
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Download exact published build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: z8run-windows-x86_64
+          run-id: 50702965114
+          github-token: ${{ github.token }}
+          path: rc-artifact
+      - name: Verify published digest and one portable executable
+        id: package
+        shell: pwsh
+        run: |
+          $zip = 'rc-artifact/z8run-windows-x86_64.zip'
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne 'd150545adcd33b6a98f029ede13cf3d2bf185491f33268957147bf0790f720df') { throw 'Published ZIP digest mismatch' }
+          Expand-Archive $zip rc-bin
+          if ((Get-ChildItem -Name rc-bin) -ne 'z8run.exe') { throw 'Unexpected ZIP entries' }
+          & ./rc-bin/z8run.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Executable could not run' }
+      - name: Workflow core webhook, branching, retry
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        run: node scripts/smoke-workflow-core.mjs rc-bin/z8run.exe
+      - name: Convert and execute supported n8n workflows
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        run: node scripts/smoke-n8n-migration.mjs rc-bin/z8run.exe
+      - name: HTTP connector pagination
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        run: node scripts/smoke-http-pagination.mjs rc-bin/z8run.exe
+      - name: Manual workflow queue
+        if: "!cancelled() && steps.package.outcome == 'success'"
+        run: node scripts/smoke-manual-queue.mjs rc-bin/z8run.exe

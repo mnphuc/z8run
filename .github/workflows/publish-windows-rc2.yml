@@ -1,0 +1,116 @@
+name: Publish Windows RC2
+on:
+  push:
+    branches: [release/windows-v0.2.1-rc.2]
+    paths: [.github/workflows/publish-windows-rc2.yml]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-windows-v0.2.1-rc.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API_REPO: repos/mnphuc/z8run
+      SOURCE_SHA: 1e7e45995c75266716eb28fa463f9d0768e8e60a
+      BUILD_SHA: d59b338d58e6a190c40d51142540a6cebfe46967
+      PG_SHA: 29e68df3aebf4648eec282dc4ed0f74068e98072
+      TAG: v0.2.1-rc.2
+      ZIP: z8run-windows-x86_64.zip
+    steps:
+      - name: Wait for both exact validation runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 400); do
+            win=$(gh api "$API_REPO/actions/runs/50702965114") || { sleep 10; continue; }
+            pg=$(gh api "$API_REPO/actions/runs/50703030460") || { sleep 10; continue; }
+            jq -e --arg sha "$BUILD_SHA" '.head_sha == $sha and .name == "Windows trial release" and .event == "push"' <<< "$win" >/dev/null
+            jq -e --arg sha "$PG_SHA" '.head_sha == $sha and .name == "RC2 PostgreSQL regression" and .event == "push"' <<< "$pg" >/dev/null
+            if jq -e '.status == "completed" and .conclusion != "success"' <<< "$win" >/dev/null; then
+              echo "::error::Windows packaging or smoke test failed"
+              exit 1
+            fi
+            if jq -e '.status == "completed" and .conclusion != "success"' <<< "$pg" >/dev/null; then
+              echo "::error::PostgreSQL regression test failed"
+              exit 1
+            fi
+            if jq -e '.status == "completed" and .conclusion == "success"' <<< "$win" >/dev/null &&
+               jq -e '.status == "completed" and .conclusion == "success"' <<< "$pg" >/dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Timed out waiting for validation"
+          exit 1
+      - name: Download exact tested Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: z8run-windows-x86_64
+          run-id: 50702965114
+          github-token: ${{ github.token }}
+          path: verified
+      - name: Check archive and ensure release tag is unused
+        working-directory: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --strict --check "$ZIP.sha256"
+          unzip -t "$ZIP"
+          test "$(unzip -Z1 "$ZIP")" = z8run.exe
+          if existing=$(gh api "$API_REPO/git/ref/tags/$TAG" 2>&1); then
+            echo "::error::Tag is already in use"
+            exit 1
+          elif ! grep -q 'HTTP 404' <<< "$existing"; then
+            echo "::error::Could not check release tag"
+            exit 1
+          fi
+          existing=$(gh api --paginate --slurp "$API_REPO/releases?per_page=100")
+          jq -e --arg tag "$TAG" --arg name "z8run $TAG (Windows trial)" 'map(.[]) | all(.tag_name != $tag and .name != $name)' <<< "$existing" >/dev/null
+      - name: Stage verified Windows prerelease
+        id: draft
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.2.1-rc.2
+          target_commitish: 1e7e45995c75266716eb28fa463f9d0768e8e60a
+          draft: true
+          prerelease: true
+          fail_on_unmatched_files: true
+          name: z8run v0.2.1-rc.2 (Windows trial)
+          body: |
+            Portable Windows x86_64 trial from 1e7e45995c75266716eb28fa463f9d0768e8e60a. Extract the ZIP and run z8run.exe. The binary includes the editor.
+            Includes AI response/error-routing fixes plus opt-in Codex CLI and Claude Code CLI model choices. The model CLI service needs a separate isolated Linux worker; real provider credentials were not used in the tests.
+            Local testing only. Do not use with production data or expose publicly: dependency audit reports RUSTSEC-2026-0459 (SQLite) and RUSTSEC-2026-0382 (MQTT TLS dependency). The PostgreSQL verification used a test-only synchronization correction, not a runtime change.
+            No Docker image, crates, or production deployment.
+          files: |
+            verified/z8run-windows-x86_64.zip
+            verified/z8run-windows-x86_64.zip.sha256
+      - name: Verify uploaded files, then publish
+        working-directory: verified
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=$(gh api --paginate --slurp "$API_REPO/releases?per_page=100" |
+            jq -ce --arg name "z8run $TAG (Windows trial)" --arg sha "$SOURCE_SHA" '
+              map(.[]) | map(select(.name == $name and .target_commitish == $sha and .draft == true)) |
+              select(length == 1) | .[0]')
+          jq -e --arg zip "$ZIP" '([.assets[] | select(.state == "uploaded") | .name] | sort) == ([$zip, ($zip + ".sha256")] | sort)' <<< "$draft" >/dev/null
+          for name in "$ZIP" "$ZIP.sha256"; do
+            local_digest=$(sha256sum "$name" | cut -d ' ' -f1)
+            remote_digest=$(jq -r --arg file "$name" '.assets[] | select(.name == $file) | .digest // ""' <<< "$draft")
+            test "sha256:$local_digest" = "$remote_digest"
+          done
+          release_id=$(jq -er '.id' <<< "$draft")
+          published=$(gh api --method PATCH "$API_REPO/releases/$release_id" -f tag_name="$TAG" -f target_commitish="$SOURCE_SHA" -F draft=false -F prerelease=true)
+          jq -e --arg tag "$TAG" '.tag_name == $tag and .draft == false and .prerelease == true and (.assets | length == 2)' <<< "$published" >/dev/null
+          final_ref=$(gh api "$API_REPO/git/ref/tags/$TAG")
+          jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$final_ref" >/dev/null
+          {
+            jq -r '.html_url, (.assets[] | .browser_download_url)' <<< "$published"
+            cat "$ZIP.sha256"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

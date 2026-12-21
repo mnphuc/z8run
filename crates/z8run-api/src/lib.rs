@@ -4,6 +4,7 @@
 //! Exposes REST API for flow management
 //! and WebSockets for real-time communication.
 
+mod ai_settings;
 pub mod auth;
 pub mod draft_model;
 mod drafts;

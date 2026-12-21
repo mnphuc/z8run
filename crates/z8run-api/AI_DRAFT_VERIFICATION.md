@@ -1,17 +1,16 @@
 # Verify an AI draft model on a disposable workflow
 
 The existing integration is an HTTPS Chat Completions endpoint supporting
-`response_format: {"type":"json_object"}`, `max_tokens`, and a successful
+`response_format: {"type":"json_object"}`, a bounded completion budget, and a successful
 `finish_reason: "stop"`. Passing a fixture is evidence for the model and
 endpoint tested, not a general interoperability guarantee.
 
-After supplying `Z8_DRAFT_MODEL_URL`, `Z8_DRAFT_MODEL_NAME`, and
+After supplying `Z8_DRAFT_MODEL_PROVIDER` (`openai`, `groq`, or `deepseek`),
+`Z8_DRAFT_MODEL_NAME`, and
 `Z8_DRAFT_MODEL_API_KEY` in your shell, run (Node.js 22+). The probe inherits the optional operator
 setting `Z8_DRAFT_MODEL_TIMEOUT_SECS` (whole seconds from 5 to 90, default 20)
 and waits seven additional seconds for z8run to return its result. A timeout
-returns HTTP 502, which is not evidence of bad task understanding. For a
-slow local CPU model, increase the deadline only if your deployment's
-load, request-slot and proxy limits can accommodate it. The token limit
+returns HTTP 502, which is not evidence of bad task understanding. Increase the deadline only if your deployment's load, request-slot and proxy limits can accommodate it. The token limit
 and draft validation do not change. The editor's Generate request allows up to
 97 seconds so the server can return its own deadline response; all other
 editor requests keep their existing limits. A client timeout stops waiting
@@ -31,8 +30,9 @@ Vault, customer data, or workflow history. The probe suppresses child logs
 and never prints the credential, provider URL or raw model response. It
 starts a new process bound to loopback with its own temporary SQLite data,
 ignores a configured production database, and removes the fixture data when
-done. Strict egress remains enabled. The provider URL must use HTTPS and
-trusted TLS; this probe does not bypass verification.
+done. The provider key is saved only under the disposable account, not
+passed to the server process as an environment variable. Strict egress
+and TLS verification remain enabled.
 
 The default verifies that the API returned a validated preview for the same
 revision and did not change or execute the fixture. It also reports whether
@@ -71,14 +71,11 @@ exact three-node fixture; it does not auto-run a provider's filter proposal.
 ## Vietnamese business-prompt acceptance, separate from the echo probe
 
 First use the existing exact echo probe for endpoint compatibility. The
-current adapter calls a Chat Completions-compatible endpoint, sends legacy
-`max_tokens` and JSON object mode, and expects `finish_reason: "stop"`. Some
-models do not support that option set; for example the [OpenAI Chat
-Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
-documents legacy `max_tokens` as incompatible with o-series models. A gateway
-error or unusable reply (HTTP 502) does not grade a model's Vietnamese
-understanding. HTTP 400 means the proposal failed validation, not that a task
-was executed. Neither parameter name nor gateway behavior is changed here.
+adapter requires JSON object mode and expects `finish_reason: "stop"`.
+OpenAI and Groq receive `max_completion_tokens`; DeepSeek receives
+`max_tokens`. A gateway error or unusable reply (HTTP 502) does not grade
+a model's Vietnamese understanding. HTTP 400 means the proposal failed
+validation, not that a task was executed.
 
 Run this separate **preview-only** mode, if you deliberately want to send the
 two synthetic order samples and the Vietnamese instructions to a preflighted

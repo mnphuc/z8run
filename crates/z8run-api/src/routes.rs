@@ -24,6 +24,7 @@ use z8run_storage::repository::HookRoute;
 /// Mounts the REST API routes (protected by JWT).
 pub fn api_routes() -> Router<Arc<AppState>> {
     Router::new()
+        .merge(crate::ai_settings::routes())
         // Flows
         .route("/flows", get(list_flows).post(create_flow))
         .route(

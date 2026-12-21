@@ -1,3 +1,4 @@
+import { AiSettingsPage } from "@/features/ai-settings/AiSettingsPage";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { RegisterPage } from "@/features/auth/RegisterPage";
 import { EditorPage } from "@/features/editor/EditorPage";
@@ -5,7 +6,7 @@ import { FlowListPage } from "@/features/flows/FlowListPage";
 import { VaultPage } from "@/features/vault/VaultPage";
 import { useLocale } from "@/i18n";
 import { useAuthStore } from "@/stores/authStore";
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
@@ -21,7 +22,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+  return <Fragment key={user.id}>{children}</Fragment>;
 }
 
 export function App() {
@@ -49,6 +50,14 @@ export function App() {
           element={
             <ProtectedRoute>
               <EditorPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/settings/ai"
+          element={
+            <ProtectedRoute>
+              <AiSettingsPage />
             </ProtectedRoute>
           }
         />

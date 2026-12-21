@@ -8,7 +8,6 @@ use std::{
 
 use axum::{
     extract::{Path, State},
-    http::StatusCode,
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -469,10 +468,6 @@ pub(crate) async fn generate_draft(
     Path(id): Path<Uuid>,
     Json(body): Json<GenerateRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let model = state.draft_model.as_ref().ok_or(ApiError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        message: "Draft model is not enabled".into(),
-    })?;
     if !body.allow_model_request
         || body.instruction.trim().is_empty()
         || body.instruction.len() > 2_000
@@ -494,18 +489,9 @@ pub(crate) async fn generate_draft(
             (Some(shape), Some(originals))
         }
     };
-    let _slot = state.draft_slots.try_acquire().map_err(|_| ApiError {
-        status: StatusCode::TOO_MANY_REQUESTS,
-        message: "This server is busy generating AI drafts. Try again when a preview finishes."
-            .into(),
-    })?;
-    let response = model
-        .propose(&body.instruction, shape)
-        .await
-        .map_err(|_| ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            message: "Draft model returned no usable proposal".into(),
-        })?;
+    let response =
+        crate::ai_settings::propose_for_account(&state, claims.sub, &body.instruction, shape)
+            .await?;
     if response.len() > 64 * 1024 {
         return Err(ApiError::bad_request("Generated proposal is too large"));
     }

@@ -340,6 +340,28 @@ CREATE TABLE IF NOT EXISTS retry_revisions (
 CREATE INDEX IF NOT EXISTS idx_retry_revision_flow ON retry_revisions(flow_id, owner_id, trace_id);
 "#;
 
+// Draft model credentials are not general-purpose vault credentials; neither
+// the Vault API nor workflow references can read or change this table.
+const PG_DRAFT_PROFILE_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS draft_model_profiles (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    encrypted_api_key BYTEA NOT NULL,
+    nonce BYTEA NOT NULL
+)
+"#;
+
+const SQLITE_DRAFT_PROFILE_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS draft_model_profiles (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    encrypted_api_key BLOB NOT NULL,
+    nonce BLOB NOT NULL
+)
+"#;
+
 /// Run migrations on a PostgreSQL pool.
 pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> {
     tracing::info!("Checking PostgreSQL migrations...");
@@ -595,6 +617,18 @@ pub async fn run_pg_migrations(pool: &sqlx::PgPool) -> Result<(), StorageError> 
             .execute(&mut *tx)
             .await?;
     }
+    let applied_v15: Option<(i32,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 15")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v15.is_none() {
+        sqlx::query(PG_DRAFT_PROFILE_MIGRATION)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (15, NOW())")
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
 
     Ok(())
@@ -822,6 +856,19 @@ pub async fn run_sqlite_migrations(pool: &sqlx::SqlitePool) -> Result<(), Storag
             sqlx::query(&statement).execute(&mut *tx).await?;
         }
         sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (13, ?1)")
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut *tx)
+            .await?;
+    }
+    let applied_v15: Option<(i64,)> =
+        sqlx::query_as("SELECT version FROM schema_migrations WHERE version = 15")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if applied_v15.is_none() {
+        sqlx::query(SQLITE_DRAFT_PROFILE_MIGRATION)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO schema_migrations (version, applied_at) VALUES (15, ?1)")
             .bind(chrono::Utc::now().to_rfc3339())
             .execute(&mut *tx)
             .await?;

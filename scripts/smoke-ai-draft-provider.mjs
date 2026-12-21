@@ -80,7 +80,7 @@ export function vietnameseInstruction(fixture, index) {
 
 export function vietnamesePreviewFailure(status) {
   if (status === 502) {
-    return "Provider did not return usable content (HTTP 502). Check endpoint, authorization, JSON mode and max_tokens compatibility before judging task quality.";
+    return "Provider did not return usable content (HTTP 502). Check endpoint, authorization, JSON mode and model compatibility before judging task quality.";
   }
   if (status === 400) {
     return "Provider proposal did not pass draft validation (HTTP 400). No task outcome was evaluated.";
@@ -95,24 +95,16 @@ export function modelTimeoutSecs(value) {
   return Number(value);
 }
 
-function modelEnvironment() {
-  let endpoint;
-  try {
-    endpoint = new URL(process.env.Z8_DRAFT_MODEL_URL ?? "");
-  } catch {
-    throw new CheckFailure("Set a valid HTTPS Z8_DRAFT_MODEL_URL.");
-  }
-  check(endpoint.protocol === "https:" && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash,
-    "Use a fixed HTTPS model URL without credentials, query, or fragment.");
+function accountProfile() {
+  const provider = process.env.Z8_DRAFT_MODEL_PROVIDER;
+  check(["openai", "groq", "deepseek"].includes(provider),
+    "Set Z8_DRAFT_MODEL_PROVIDER to openai, groq, or deepseek.");
   check(process.env.Z8_DRAFT_MODEL_NAME && process.env.Z8_DRAFT_MODEL_API_KEY,
     "Set Z8_DRAFT_MODEL_NAME and Z8_DRAFT_MODEL_API_KEY before using --live-provider.");
   return {
-    Z8_DRAFT_MODEL_ENABLE: "1",
-    Z8_DRAFT_MODEL_URL: endpoint.href,
-    Z8_DRAFT_MODEL_NAME: process.env.Z8_DRAFT_MODEL_NAME,
-    Z8_DRAFT_MODEL_API_KEY: process.env.Z8_DRAFT_MODEL_API_KEY,
-    Z8_EGRESS_POLICY: "strict",
-    ...(process.env.Z8_EGRESS_ALLOW ? { Z8_EGRESS_ALLOW: process.env.Z8_EGRESS_ALLOW } : {}),
+    provider,
+    model: process.env.Z8_DRAFT_MODEL_NAME,
+    api_key: process.env.Z8_DRAFT_MODEL_API_KEY,
   };
 }
 
@@ -159,11 +151,8 @@ async function run(args) {
     ? JSON.parse(await readFile(new URL("./fixtures/ai-orders-vi.json", import.meta.url), "utf8"))
     : null;
   check(typeof WebSocket === "function", "Use Node.js 22 or newer.");
-  const model = modelEnvironment();
+  const profile = accountProfile();
   const timeoutSecs = modelTimeoutSecs(process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS);
-  if (process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS !== undefined) {
-    model.Z8_DRAFT_MODEL_TIMEOUT_SECS = String(timeoutSecs);
-  }
   // Let z8run apply its own deadline and report the response first.
   const generationTimeoutMs = (timeoutSecs + 7) * 1000;
   const port = await freePort();
@@ -177,7 +166,8 @@ async function run(args) {
   const app = spawn(resolve(binary), ["serve", "--bind", "127.0.0.1", "--port", String(port)], {
     cwd: directory,
     env: { PATH: process.env.PATH, Z8_DATA_DIR: directory, Z8_NO_BROWSER: "1",
-      Z8_LOG_LEVEL: "info", ...model },
+      Z8_LOG_LEVEL: "info", Z8_EGRESS_POLICY: "strict",
+      Z8_DRAFT_MODEL_TIMEOUT_SECS: String(timeoutSecs) },
     stdio: ["ignore", "pipe", "ignore"],
   });
   const closed = new Promise((resolve) => {
@@ -191,8 +181,8 @@ async function run(args) {
       isListening = true;
     }
   });
-  const request = (path, body, timeout = 5000) => fetch(origin + path, {
-    method: body === undefined ? "GET" : "POST",
+  const request = (path, body, timeout = 5000, method = body === undefined ? "GET" : "POST") => fetch(origin + path, {
+    method,
     headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: "error",
@@ -208,6 +198,8 @@ async function run(args) {
     check(registered.ok, "Could not create the disposable local fixture session.");
     cookie = registered.headers.getSetCookie().find((entry) => entry.startsWith("z8_session="))?.split(";")[0];
     check(cookie, "Fixture session cookie was not issued.");
+    const savedProfile = await request("/api/v1/settings/ai", profile, 5000, "PUT");
+    check(savedProfile.ok, "Could not configure the disposable account model.");
 
     const created = await request("/api/v1/flows", { name: "Synthetic JSON draft verification" });
     check(created.ok, "Could not create the synthetic workflow.");

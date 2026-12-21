@@ -520,14 +520,21 @@ again and saves only the editable canvas if its revision still matches. It
 does not start the workflow or change a published webhook. Review IDs bind
 the proposal content; the owner's session is still required.
 
-An operator can opt in to model-assisted proposals with
-`Z8_DRAFT_MODEL_ENABLE=1`, `Z8_DRAFT_MODEL_URL` (a fixed HTTPS Chat
-Completions URL), `Z8_DRAFT_MODEL_NAME`, and `Z8_DRAFT_MODEL_API_KEY`.
-The configured provider must support JSON object responses and
-`max_tokens`. It is disabled by default and never follows redirects.
+Open **Settings → AI** to select a provider (OpenAI, Groq, or DeepSeek),
+enter a compatible model ID and save your own API key. Keys are encrypted
+in a separate account-scoped Vault store and never returned to the browser.
+The connection test sends only a fixed synthetic prompt, and may incur a
+provider charge. Removing a profile disables AI draft generation for that
+account. Saving, replacing, or removing a profile never runs a workflow.
+Older shared AI-draft environment variables are not used or migrated;
+accounts without a profile cannot generate AI drafts. This does not change
+how an LLM node is configured for an actual workflow run.
+
+The provider must support JSON object responses and finish normally.
+Requests use fixed HTTPS endpoints and do not follow redirects.
 The model request deadline is 20 seconds by default. An operator may set
 `Z8_DRAFT_MODEL_TIMEOUT_SECS` to a whole number from 5 to 90 (e.g. `60`);
-if model assistance is enabled, an invalid value fails startup rather than
+an invalid value fails API startup rather than
 silently expanding the deadline. Longer requests hold a draft slot longer and may require
 a matching reverse-proxy timeout. The token and response-size limits
 remain unchanged.
@@ -536,15 +543,14 @@ remain unchanged.
 generations per API process: 1 to 4, default 4 if unset or empty. Other
 values fail startup when model assistance is enabled. Once all slots are
 taken, new preview requests receive HTTP 429 immediately, without contacting
-the model or being queued by z8run. A value of 1 can suit a single-slot
-local CPU model. This is not a provider quota or a shared limit across
+the model or being queued by z8run. Connection tests use the same limit. This is not a provider quota or a shared limit across
 replicas. Ending a client request does not guarantee the model stopped work.
 Nothing is automatically retried, saved, run, or published.
 
 Send `POST /api/v1/flows/{id}/drafts/generate` with
 `base_updated_at`, `intent` (`create` or `repair`), `instruction`,
 and `allow_model_request: true`. This sends the instruction to the
-operator's configured model and may incur model charges. Do not put secrets
+account's configured model and may incur model charges. Do not put secrets
 or customer data in the instruction. Create sends no saved graph. Repair
 supports the same restricted node set and sends only anonymous node aliases,
 operation kinds and wiring, not saved labels, values or credentials. Unchanged

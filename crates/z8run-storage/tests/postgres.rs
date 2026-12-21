@@ -5,6 +5,7 @@
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 use z8run_core::flow::Flow;
+use z8run_storage::credential_vault::{CredentialVault, PgCredentialVault};
 use z8run_storage::postgres::PgStorage;
 use z8run_storage::repository::{
     ExecutionRepository, FlowRepository, HookMatch, HookRoute, UserRecord, UserRepository,
@@ -278,4 +279,56 @@ async fn queue_claim_and_expiry_are_fenced() {
         "completed"
     );
     assert!(jobs.claim().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn postgres_draft_profile_keeps_the_key_scoped_to_its_provider_and_owner() {
+    let pg = pg_or_skip!();
+    let alice = owner(&pg).await;
+    let bob = owner(&pg).await;
+    let vault = PgCredentialVault::new(pg.pool().clone(), "fixture-secret");
+    assert!(vault.draft_profile(alice).await.unwrap().is_none());
+    assert!(!vault
+        .save_draft_profile(alice, "openai", "v1", None)
+        .await
+        .unwrap());
+    assert!(vault
+        .save_draft_profile(alice, "openai", "v1", Some("fixture-key"))
+        .await
+        .unwrap());
+    assert!(vault.draft_profile(bob).await.unwrap().is_none());
+    assert!(vault.list_keys(alice).await.unwrap().is_empty());
+    assert!(vault
+        .save_draft_profile(alice, "openai", "v2", None)
+        .await
+        .unwrap());
+    assert!(!vault
+        .save_draft_profile(alice, "groq", "v3", None)
+        .await
+        .unwrap());
+    let profile = vault.draft_profile(alice).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            profile.provider.as_str(),
+            profile.model.as_str(),
+            profile.api_key.as_str()
+        ),
+        ("openai", "v2", "fixture-key")
+    );
+    assert!(vault
+        .save_draft_profile(alice, "groq", "v3", Some("replacement-fixture"))
+        .await
+        .unwrap());
+    assert_eq!(
+        vault.draft_profile(alice).await.unwrap().unwrap().api_key,
+        "replacement-fixture"
+    );
+    vault.delete_draft_profile(bob).await.unwrap();
+    assert!(vault.draft_profile(alice).await.unwrap().is_some());
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(alice.to_string())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert!(vault.draft_profile(alice).await.unwrap().is_none());
 }

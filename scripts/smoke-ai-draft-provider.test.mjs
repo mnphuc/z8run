@@ -56,7 +56,7 @@ test("the probe only recognizes the exact, order-insensitive JSON-only graph", (
 test("live verification refuses to start without an explicit flag and omits supplied settings in errors", () => {
   const script = fileURLToPath(new URL("smoke-ai-draft-provider.mjs", import.meta.url));
   const marker = "not-to-be-printed";
-  const env = { PATH: process.env.PATH, Z8_DRAFT_MODEL_URL: `https://${marker}@fixture.invalid`,
+  const env = { PATH: process.env.PATH, Z8_DRAFT_MODEL_PROVIDER: marker,
     Z8_DRAFT_MODEL_API_KEY: marker, Z8_DRAFT_MODEL_NAME: marker };
   const omitted = spawnSync(process.execPath, [script, "/fake/z8run"], { env, encoding: "utf8" });
   assert.equal(omitted.status, 1);
@@ -64,7 +64,7 @@ test("live verification refuses to start without an explicit flag and omits supp
   const rejected = spawnSync(process.execPath, [script, "/fake/z8run", "--live-provider"],
     { env, encoding: "utf8" });
   assert.equal(rejected.status, 1);
-  assert.match(rejected.stderr, /without credentials/);
+  assert.match(rejected.stderr, /Set Z8_DRAFT_MODEL_PROVIDER/);
   assert.ok(!rejected.stderr.includes(marker));
   assert.equal(rejected.stdout, "");
 });
@@ -85,7 +85,7 @@ test("Vietnamese probes send only business language and their own synthetic samp
     assert.ok(Buffer.byteLength(prompt) < 2_000);
     assert.ok(!prompt.includes(fixture.cases[1 - i].rows[0].order));
   }
-  assert.match(vietnamesePreviewFailure(502), /JSON mode and max_tokens compatibility/);
+  assert.match(vietnamesePreviewFailure(502), /JSON mode and model compatibility/);
   assert.match(vietnamesePreviewFailure(400), /did not pass draft validation/);
 });
 
@@ -123,6 +123,8 @@ const revision = ${JSON.stringify(revision)};
 const prompts = ${JSON.stringify(prompts)};
 const port = Number(process.argv.at(-1));
 assert.equal(process.env.Z8_DRAFT_MODEL_TIMEOUT_SECS, "90");
+assert.equal(process.env.Z8_DRAFT_MODEL_API_KEY, undefined);
+assert.equal(process.env.Z8_DRAFT_MODEL_PROVIDER, undefined);
 let generated = 0;
 http.createServer(async (req, res) => {
   fs.appendFileSync(ledger, req.method + " " + req.url + String.fromCharCode(10));
@@ -130,6 +132,12 @@ http.createServer(async (req, res) => {
   if (req.url === "/auth/register") {
     res.setHeader("set-cookie", "z8_session=synthetic; Path=/");
     json({});
+  } else if (req.url === "/api/v1/settings/ai" && req.method === "PUT") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)),
+      {provider:"openai", model:"synthetic", api_key:"synthetic-test-only"});
+    json({configured:true,provider:"openai",model:"synthetic"});
   } else if (req.url === "/api/v1/flows" && req.method === "POST") json({id});
   else if (req.url === path && req.method === "GET") json({updated_at:revision,deployed:false});
   else if (req.url === path + "/executions" && req.method === "GET") json({executions:[]});
@@ -146,7 +154,7 @@ http.createServer(async (req, res) => {
 `, { mode: 0o700 });
     const script = fileURLToPath(new URL("smoke-ai-draft-provider.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [script, binary, "--live-provider", "--vietnamese-preview"], {
-      env: { PATH: process.env.PATH, Z8_DRAFT_MODEL_URL: "https://fixture.invalid/chat/completions",
+      env: { PATH: process.env.PATH, Z8_DRAFT_MODEL_PROVIDER: "openai",
         Z8_DRAFT_MODEL_NAME: "synthetic", Z8_DRAFT_MODEL_API_KEY: "synthetic-test-only",
         Z8_DRAFT_MODEL_TIMEOUT_SECS: "90" },
       encoding: "utf8", timeout: 15_000,

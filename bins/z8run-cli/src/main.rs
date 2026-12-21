@@ -530,14 +530,16 @@ async fn cmd_serve(
     };
     let state = if queue_mode == ManualQueueMode::Worker {
         state
-    } else if let Some(model) =
-        z8run_api::draft_model::configured_from_env().map_err(anyhow::Error::msg)?
-    {
+    } else {
+        if std::env::var("Z8_DRAFT_MODEL_ENABLE").as_deref() == Ok("1") {
+            tracing::warn!("Shared AI draft credentials are no longer used; configure each account in Settings → AI");
+        }
         let limit =
             z8run_api::draft_model::DraftConcurrency::from_env().map_err(anyhow::Error::msg)?;
-        state.with_draft_model(model).with_draft_concurrency(limit)
-    } else {
+        let timeout = z8run_api::draft_model::timeout_from_env().map_err(anyhow::Error::msg)?;
         state
+            .with_draft_concurrency(limit)
+            .with_draft_timeout(timeout)
     };
     let state = Arc::new(state);
 

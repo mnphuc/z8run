@@ -4,13 +4,24 @@
 //! WASM nodes only receive temporary tokens, never the actual key.
 
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng},
+    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
     Aes256Gcm, Nonce,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::StorageError;
+
+/// The server-only credential for generating draft workflows.
+pub struct DraftProfile {
+    pub provider: String,
+    pub model: String,
+    pub api_key: String,
+}
+
+fn draft_profiles_unsupported() -> StorageError {
+    StorageError::Database("AI draft profiles are not supported by this credential store".into())
+}
 
 /// Trait for the credentials vault.
 ///
@@ -30,6 +41,29 @@ pub trait CredentialVault: Send + Sync {
 
     /// Lists the keys owned by the given user (without values).
     async fn list_keys(&self, user_id: Uuid) -> Result<Vec<String>, StorageError>;
+
+    /// Reads the owner's draft profile. Never expose its key to a client.
+    async fn draft_profile(&self, _user_id: Uuid) -> Result<Option<DraftProfile>, StorageError> {
+        Err(draft_profiles_unsupported())
+    }
+
+    /// Replaces the profile when a key is present. Without one, only updates an
+    /// existing profile with the same provider, returning false if it is absent
+    /// or if the provider differs.
+    async fn save_draft_profile(
+        &self,
+        _user_id: Uuid,
+        _provider: &str,
+        _model: &str,
+        _api_key: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        Err(draft_profiles_unsupported())
+    }
+
+    /// Deletes the owner's draft profile, if one exists.
+    async fn delete_draft_profile(&self, _user_id: Uuid) -> Result<(), StorageError> {
+        Err(draft_profiles_unsupported())
+    }
 
     /// Issues a short-lived temporary token for a WASM node, scoped to the
     /// credential's owner.
@@ -68,12 +102,26 @@ impl VaultCrypto {
 
     /// Encrypts plaintext. Returns (ciphertext, nonce).
     pub fn encrypt(&self, plaintext: &[u8]) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
+        self.encrypt_with_context(plaintext, &[])
+    }
+
+    fn encrypt_with_context(
+        &self,
+        plaintext: &[u8],
+        context: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
         // A fresh random 96-bit nonce from the OS for every encryption.
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
 
         let ciphertext = self
             .cipher
-            .encrypt(&nonce, plaintext)
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: plaintext,
+                    aad: context,
+                },
+            )
             .map_err(|e| StorageError::Encryption(format!("Encryption failed: {}", e)))?;
 
         Ok((ciphertext, nonce.to_vec()))
@@ -81,15 +129,36 @@ impl VaultCrypto {
 
     /// Decrypts ciphertext using the provided nonce.
     pub fn decrypt(&self, ciphertext: &[u8], nonce: &[u8]) -> Result<Vec<u8>, StorageError> {
+        self.decrypt_with_context(ciphertext, nonce, &[])
+    }
+
+    fn decrypt_with_context(
+        &self,
+        ciphertext: &[u8],
+        nonce: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, StorageError> {
         if nonce.len() != 12 {
             return Err(StorageError::Encryption("Invalid nonce length".to_string()));
         }
         let nonce = Nonce::from_slice(nonce);
 
         self.cipher
-            .decrypt(nonce, ciphertext)
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: ciphertext,
+                    aad: context,
+                },
+            )
             .map_err(|e| StorageError::Encryption(format!("Decryption failed: {}", e)))
     }
+}
+
+fn draft_key_context(user_id: Uuid, provider: &str) -> String {
+    // Do not bind the model: the owner can change it without re-entering the key.
+    // A row copied to another owner or provider must not decrypt there.
+    format!("z8run/draft-profile/v1/{user_id}/{provider}")
 }
 
 /// PostgreSQL-backed credential vault using AES-256-GCM.
@@ -109,6 +178,78 @@ impl PgCredentialVault {
 
 #[async_trait::async_trait]
 impl CredentialVault for PgCredentialVault {
+    async fn draft_profile(&self, user_id: Uuid) -> Result<Option<DraftProfile>, StorageError> {
+        let row: Option<(String, String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT provider, model, encrypted_api_key, nonce FROM draft_model_profiles WHERE user_id = $1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((provider, model, ciphertext, nonce)) = row else {
+            return Ok(None);
+        };
+        let context = draft_key_context(user_id, &provider);
+        let plaintext =
+            self.crypto
+                .decrypt_with_context(&ciphertext, &nonce, context.as_bytes())?;
+        let api_key = String::from_utf8(plaintext).map_err(|_| {
+            StorageError::Encryption("Invalid draft profile credential encoding".into())
+        })?;
+        Ok(Some(DraftProfile {
+            provider,
+            model,
+            api_key,
+        }))
+    }
+
+    async fn save_draft_profile(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+        model: &str,
+        api_key: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        if let Some(api_key) = api_key {
+            let context = draft_key_context(user_id, provider);
+            let (ciphertext, nonce) = self
+                .crypto
+                .encrypt_with_context(api_key.as_bytes(), context.as_bytes())?;
+            sqlx::query(
+                "INSERT INTO draft_model_profiles (user_id, provider, model, encrypted_api_key, nonce)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id) DO UPDATE SET provider = excluded.provider,
+                    model = excluded.model, encrypted_api_key = excluded.encrypted_api_key,
+                    nonce = excluded.nonce",
+            )
+            .bind(user_id.to_string())
+            .bind(provider)
+            .bind(model)
+            .bind(ciphertext)
+            .bind(nonce)
+            .execute(&self.pool)
+            .await?;
+            Ok(true)
+        } else {
+            let result = sqlx::query(
+                "UPDATE draft_model_profiles SET model = $1 WHERE user_id = $2 AND provider = $3",
+            )
+            .bind(model)
+            .bind(user_id.to_string())
+            .bind(provider)
+            .execute(&self.pool)
+            .await?;
+            Ok(result.rows_affected() == 1)
+        }
+    }
+
+    async fn delete_draft_profile(&self, user_id: Uuid) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM draft_model_profiles WHERE user_id = $1")
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn store(&self, user_id: Uuid, key: &str, value: &str) -> Result<(), StorageError> {
         let (ciphertext, nonce) = self.crypto.encrypt(value.as_bytes())?;
         let now = chrono::Utc::now();
@@ -212,6 +353,78 @@ impl SqliteCredentialVault {
 
 #[async_trait::async_trait]
 impl CredentialVault for SqliteCredentialVault {
+    async fn draft_profile(&self, user_id: Uuid) -> Result<Option<DraftProfile>, StorageError> {
+        let row: Option<(String, String, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+            "SELECT provider, model, encrypted_api_key, nonce FROM draft_model_profiles WHERE user_id = $1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((provider, model, ciphertext, nonce)) = row else {
+            return Ok(None);
+        };
+        let context = draft_key_context(user_id, &provider);
+        let plaintext =
+            self.crypto
+                .decrypt_with_context(&ciphertext, &nonce, context.as_bytes())?;
+        let api_key = String::from_utf8(plaintext).map_err(|_| {
+            StorageError::Encryption("Invalid draft profile credential encoding".into())
+        })?;
+        Ok(Some(DraftProfile {
+            provider,
+            model,
+            api_key,
+        }))
+    }
+
+    async fn save_draft_profile(
+        &self,
+        user_id: Uuid,
+        provider: &str,
+        model: &str,
+        api_key: Option<&str>,
+    ) -> Result<bool, StorageError> {
+        if let Some(api_key) = api_key {
+            let context = draft_key_context(user_id, provider);
+            let (ciphertext, nonce) = self
+                .crypto
+                .encrypt_with_context(api_key.as_bytes(), context.as_bytes())?;
+            sqlx::query(
+                "INSERT INTO draft_model_profiles (user_id, provider, model, encrypted_api_key, nonce)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (user_id) DO UPDATE SET provider = excluded.provider,
+                    model = excluded.model, encrypted_api_key = excluded.encrypted_api_key,
+                    nonce = excluded.nonce",
+            )
+            .bind(user_id.to_string())
+            .bind(provider)
+            .bind(model)
+            .bind(ciphertext)
+            .bind(nonce)
+            .execute(&self.pool)
+            .await?;
+            Ok(true)
+        } else {
+            let result = sqlx::query(
+                "UPDATE draft_model_profiles SET model = $1 WHERE user_id = $2 AND provider = $3",
+            )
+            .bind(model)
+            .bind(user_id.to_string())
+            .bind(provider)
+            .execute(&self.pool)
+            .await?;
+            Ok(result.rows_affected() == 1)
+        }
+    }
+
+    async fn delete_draft_profile(&self, user_id: Uuid) -> Result<(), StorageError> {
+        sqlx::query("DELETE FROM draft_model_profiles WHERE user_id = $1")
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn store(&self, user_id: Uuid, key: &str, value: &str) -> Result<(), StorageError> {
         let (ciphertext, nonce) = self.crypto.encrypt(value.as_bytes())?;
         let now = chrono::Utc::now().to_rfc3339();
@@ -348,6 +561,102 @@ mod tests {
             .await
             .expect("run migrations");
         SqliteCredentialVault::new(pool, "test-vault-secret")
+    }
+
+    #[tokio::test]
+    async fn draft_profiles_use_an_owner_scoped_vault_namespace() {
+        let vault = memory_vault().await;
+        let alice = Uuid::now_v7();
+        let bob = Uuid::now_v7();
+        for id in [alice, bob] {
+            sqlx::query(
+                "INSERT INTO users (id, email, username, password_hash, created_at, updated_at)
+                 VALUES (?1, ?1, ?1, 'fixture', 'now', 'now')",
+            )
+            .bind(id.to_string())
+            .execute(&vault.pool)
+            .await
+            .unwrap();
+        }
+
+        assert!(vault.draft_profile(alice).await.unwrap().is_none());
+        assert!(!vault
+            .save_draft_profile(alice, "groq", "alpha", None)
+            .await
+            .unwrap());
+        assert!(vault
+            .save_draft_profile(alice, "groq", "alpha", Some("alice-fixture"))
+            .await
+            .unwrap());
+        assert!(vault.draft_profile(bob).await.unwrap().is_none());
+        assert!(vault
+            .save_draft_profile(bob, "groq", "alpha", Some("bob-fixture"))
+            .await
+            .unwrap());
+        assert!(!vault
+            .save_draft_profile(alice, "openai", "beta", None)
+            .await
+            .unwrap());
+        assert!(vault
+            .save_draft_profile(alice, "groq", "alpha-v2", None)
+            .await
+            .unwrap());
+        let profile = vault.draft_profile(alice).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                profile.provider.as_str(),
+                profile.model.as_str(),
+                profile.api_key.as_str()
+            ),
+            ("groq", "alpha-v2", "alice-fixture")
+        );
+        assert!(vault
+            .save_draft_profile(alice, "openai", "beta", Some("alice-replacement-fixture"))
+            .await
+            .unwrap());
+        let profile = vault.draft_profile(alice).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                profile.provider.as_str(),
+                profile.model.as_str(),
+                profile.api_key.as_str()
+            ),
+            ("openai", "beta", "alice-replacement-fixture")
+        );
+        assert!(vault.list_keys(alice).await.unwrap().is_empty());
+        assert!(vault.retrieve(alice, "draft_model_profiles").await.is_err());
+
+        let (ciphertext, nonce): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+            "SELECT encrypted_api_key, nonce FROM draft_model_profiles WHERE user_id = ?1",
+        )
+        .bind(alice.to_string())
+        .fetch_one(&vault.pool)
+        .await
+        .unwrap();
+        assert!(!ciphertext
+            .windows(profile.api_key.len())
+            .any(|w| w == profile.api_key.as_bytes()));
+        assert_eq!(nonce.len(), 12);
+        // The credential cannot be reused through a provider change in storage.
+        sqlx::query("UPDATE draft_model_profiles SET provider = 'groq' WHERE user_id = ?1")
+            .bind(alice.to_string())
+            .execute(&vault.pool)
+            .await
+            .unwrap();
+        assert!(vault.draft_profile(alice).await.is_err());
+        vault.delete_draft_profile(alice).await.unwrap();
+        vault.delete_draft_profile(alice).await.unwrap();
+        assert!(vault.draft_profile(alice).await.unwrap().is_none());
+        assert_eq!(
+            vault.draft_profile(bob).await.unwrap().unwrap().api_key,
+            "bob-fixture"
+        );
+        sqlx::query("DELETE FROM users WHERE id = ?1")
+            .bind(bob.to_string())
+            .execute(&vault.pool)
+            .await
+            .unwrap();
+        assert!(vault.draft_profile(bob).await.unwrap().is_none());
     }
 
     #[tokio::test]

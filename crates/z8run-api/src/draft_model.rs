@@ -1,6 +1,6 @@
 //! Opt-in, bounded model adapter. The caller owns consent and graph sanitization.
 
-use std::{ffi::OsStr, sync::Arc, time::Duration};
+use std::{ffi::OsStr, sync::LazyLock, time::Duration};
 
 use serde_json::{json, Value};
 use z8run_core::egress::{EgressClient, EgressPolicy};
@@ -89,50 +89,68 @@ struct Gateway {
     model: String,
     key: String,
     timeout: Duration,
+    provider: Provider,
 }
 
-/// Default disabled; only the operator may set a destination/model/key/deadline.
-pub fn configured_from_env() -> Result<Option<Arc<dyn DraftModel>>, &'static str> {
-    if std::env::var("Z8_DRAFT_MODEL_ENABLE").as_deref() != Ok("1") {
-        return Ok(None);
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Provider {
+    OpenAi,
+    Groq,
+    DeepSeek,
+}
+
+impl Provider {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Groq => "groq",
+            Self::DeepSeek => "deepseek",
+        }
     }
-    let endpoint =
-        std::env::var("Z8_DRAFT_MODEL_URL").map_err(|_| "Z8_DRAFT_MODEL_URL is required")?;
-    let model =
-        std::env::var("Z8_DRAFT_MODEL_NAME").map_err(|_| "Z8_DRAFT_MODEL_NAME is required")?;
-    let key = std::env::var("Z8_DRAFT_MODEL_API_KEY")
-        .map_err(|_| "Z8_DRAFT_MODEL_API_KEY is required")?;
-    if model.trim().is_empty()
-        || model.len() > 256
-        || key.len() > 4096
-        || key.is_empty()
-        || !key.bytes().all(|b| b.is_ascii_graphic())
-    {
-        return Err("Invalid draft model configuration");
+
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        match id {
+            "openai" => Some(Self::OpenAi),
+            "groq" => Some(Self::Groq),
+            "deepseek" => Some(Self::DeepSeek),
+            _ => None,
+        }
     }
-    let timeout = model_timeout(std::env::var_os(MODEL_TIMEOUT_ENV).as_deref())?;
-    let client = EgressClient::without_redirects(EgressPolicy::from_env());
-    let request = client
-        .post(&endpoint)
-        .map_err(|_| "Draft model address is not allowed")?
-        .build()
-        .map_err(|_| "Invalid draft model address")?;
-    let url = request.url();
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Draft model URL must be HTTPS with no userinfo, query, or fragment");
+
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::OpenAi => "https://api.openai.com/v1/chat/completions",
+            Self::Groq => "https://api.groq.com/openai/v1/chat/completions",
+            Self::DeepSeek => "https://api.deepseek.com/chat/completions",
+        }
     }
-    Ok(Some(Arc::new(Gateway {
-        client,
-        endpoint,
-        model,
-        key,
-        timeout,
-    })))
+
+    fn token_limit_field(self) -> &'static str {
+        match self {
+            Self::OpenAi | Self::Groq => "max_completion_tokens",
+            Self::DeepSeek => "max_tokens",
+        }
+    }
+
+    pub(crate) fn model(self, model: String, key: String, timeout: Duration) -> impl DraftModel {
+        // Profiles never supply URLs. Refuse non-public addresses and redirects
+        // even when general workflow egress is configured more permissively.
+        static CLIENT: LazyLock<EgressClient> =
+            LazyLock::new(|| EgressClient::without_redirects(EgressPolicy::strict("")));
+        Gateway {
+            client: CLIENT.clone(),
+            endpoint: self.endpoint().into(),
+            model,
+            key,
+            timeout,
+            provider: self,
+        }
+    }
+}
+
+pub fn timeout_from_env() -> Result<Duration, &'static str> {
+    model_timeout(std::env::var_os(MODEL_TIMEOUT_ENV).as_deref())
 }
 
 #[async_trait::async_trait]
@@ -143,15 +161,15 @@ impl DraftModel for Gateway {
         existing_shape: Option<Value>,
     ) -> Result<String, DraftModelError> {
         let user = json!({"instruction":instruction,"existing_shape":existing_shape});
-        let payload = json!({
+        let mut payload = json!({
             "model":self.model,
             "messages":[
                 {"role":"system","content":SYSTEM},
                 {"role":"user","content":user.to_string()}
             ],
-            "max_tokens":2048,
             "response_format":{"type":"json_object"},
         });
+        payload[self.provider.token_limit_field()] = json!(2048);
         tokio::time::timeout(self.timeout, async {
             let response = self
                 .client
@@ -265,6 +283,7 @@ mod tests {
             key: "fixture-key".into(),
             // Synthetic deadline for the test only; operators cannot select zero.
             timeout: Duration::ZERO,
+            provider: Provider::DeepSeek,
         };
         let outcome =
             tokio::time::timeout(Duration::from_secs(2), local.propose("synthetic", None))
@@ -286,6 +305,7 @@ mod tests {
             model: "fixture-model".into(),
             key: "fixture-key".into(),
             timeout: DEFAULT_MODEL_TIMEOUT,
+            provider: Provider::DeepSeek,
         };
         let server = tokio::spawn(async move {
             for redirect in [false, true] {

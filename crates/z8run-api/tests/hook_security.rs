@@ -798,6 +798,20 @@ async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &st
     assert_eq!(source_rows[0].status, "error");
     assert_eq!(received["execution_id"], source_rows[0].id.to_string());
     assert_eq!(received["trace_id"], source_rows[0].trace_id.to_string());
+    // Node events can arrive before the asynchronous history recorder commits.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while state
+            .executions
+            .get_history(sink_id, 1)
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("handler execution was not recorded");
     assert_eq!(
         state
             .executions
@@ -1389,6 +1403,177 @@ async fn check_draft_preview_is_read_only(app: &Router, state: &AppState, alice:
     assert_eq!(
         send(app, "POST", &path, Some(alice), Some(draft)).await.0,
         StatusCode::CONFLICT
+    );
+}
+
+async fn check_account_ai_settings(app: &Router, model: &ScriptedModel, alice: &str, bob: &str) {
+    let path = "/api/v1/settings/ai";
+    let probe = "/api/v1/settings/ai/test";
+    let put = |provider: &str, name: &str, key: &str| json!({"provider":provider,"model":name,"api_key":key});
+    let get =
+        |provider: &str, name: &str| json!({"configured":true,"provider":provider,"model":name});
+    assert_eq!(
+        send(app, "GET", path, None, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(app, "GET", path, Some(alice), None).await.1,
+        json!({"configured":false})
+    );
+    assert_eq!(
+        send(app, "POST", probe, Some(alice), Some(json!({})))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    let flow = create_flow(app, bob, vec![], vec![]).await;
+    let flow_path = format!("/api/v1/flows/{flow}");
+    let (_, stored) = send(app, "GET", &flow_path, Some(bob), None).await;
+    let draft_request = json!({
+        "base_updated_at": stored["updated_at"],
+        "instruction": "synthetic prompt",
+        "intent": "create",
+        "allow_model_request": true,
+    });
+    let generation = format!("{flow_path}/drafts/generate");
+    assert_eq!(
+        send(
+            app,
+            "POST",
+            &generation,
+            Some(bob),
+            Some(draft_request.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert!(
+        model.calls.lock().unwrap().is_empty(),
+        "no shared model fallback"
+    );
+
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(alice),
+            Some(put("openai", "fixture-alice", "fixture-ALICE"))
+        )
+        .await,
+        (StatusCode::OK, get("openai", "fixture-alice"))
+    );
+    assert_eq!(
+        send(app, "GET", path, Some(bob), None).await.1,
+        json!({"configured":false})
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(bob),
+            Some(put("deepseek", "fixture-bob", " "))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(bob),
+            Some(put("deepseek", "fixture-bob", "fixture-BOB"))
+        )
+        .await,
+        (StatusCode::OK, get("deepseek", "fixture-bob"))
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(alice),
+            Some(json!({"provider":"groq","model":"changed"}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(alice),
+            Some(json!({"provider":"openai","model":"fixture-alice-v2","url":"http://127.0.0.1/"}))
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(alice),
+            Some(json!({"provider":"openai","model":"fixture-alice-v2"}))
+        )
+        .await,
+        (StatusCode::OK, get("openai", "fixture-alice-v2"))
+    );
+    assert_eq!(
+        send(app, "GET", path, Some(bob), None).await.1,
+        get("deepseek", "fixture-bob")
+    );
+    assert_eq!(
+        send(app, "POST", probe, Some(bob), None).await.0,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    model.push(
+        json!({"nodes":[{"id":"probe","label":"Probe","operation":{"kind":"pass"}}],"edges":[]}),
+    );
+    assert_eq!(
+        send(app, "POST", probe, Some(bob), Some(json!({}))).await,
+        (StatusCode::OK, json!({"ok":true}))
+    );
+    assert!(model.calls.lock().unwrap()[0].1.is_none());
+    model.calls.lock().unwrap().clear();
+    assert_eq!(
+        send(app, "DELETE", path, Some(bob), None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(app, "GET", path, Some(bob), None).await.1,
+        json!({"configured":false})
+    );
+    assert_eq!(
+        send(app, "GET", path, Some(alice), None).await.1,
+        get("openai", "fixture-alice-v2")
+    );
+    assert_eq!(
+        send(app, "POST", &generation, Some(bob), Some(draft_request))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(model.calls.lock().unwrap().is_empty());
+    // Restore Bob's own profile for concurrent generation coverage below.
+    assert_eq!(
+        send(
+            app,
+            "PUT",
+            path,
+            Some(bob),
+            Some(put("deepseek", "fixture-bob", "fixture-BOB"))
+        )
+        .await
+        .0,
+        StatusCode::OK
     );
 }
 
@@ -2398,6 +2583,7 @@ async fn hook_and_flow_ownership_security() {
     check_published_subflows(&app, &state, &alice, &bob).await;
     check_google_calendar_import_requires_vault(&app, &alice, &bob).await;
     check_draft_preview_is_read_only(&app, &state, &alice, &bob).await;
+    check_account_ai_settings(&app, &model, &alice, &bob).await;
     check_model_drafts(&app, &state, &model, &alice, &bob).await;
     check_busy_model_admission(&app, &state, &model, &alice, &bob).await;
     check_reviewed_apply(&app, &state, &alice, &bob).await;

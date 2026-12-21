@@ -14,7 +14,7 @@ const browser = await chromium.launch({
 });
 
 try {
-  const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1200, height: 900 } });
   const testFilter = process.argv.includes("--filter-array");
   const testSlow = process.argv.includes("--slow-preview");
   if (testSlow) await page.clock.install();
@@ -88,6 +88,9 @@ try {
   }));
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/settings/ai")) {
+      return route.fulfill({ json: { configured: true, provider: "openai", model: "fixture-model" } });
+    }
     if (path.endsWith("/plugins")) return route.fulfill({ json: { plugins: [] } });
     if (path.endsWith("/flows/fixture")) return route.fulfill({ json: saved });
     if (path.endsWith("/drafts/generate")) {
@@ -172,9 +175,10 @@ try {
   await page.getByText("Final JSON text", { exact: true }).waitFor();
   assert.equal(saves, 2);
   assert.equal(starts, 0, "saving either draft does not start the workflow");
-  const manual = page.getByRole("button", { name: "Deploy", exact: true });
+  const manual = page.getByRole("button", { name: "Run now", exact: true });
+  const started = page.waitForResponse((response) => response.url().endsWith("/start"));
   await manual.click();
-  await manual.waitFor();
+  assert.ok((await started).ok());
   assert.equal(starts, 1);
   assert.deepEqual(calls, ["create", "repair"]);
   if (testSlow) {

@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   Upload,
   Workflow,
@@ -213,7 +214,16 @@ export function FlowListPage() {
                 {user.email}
               </span>
             )}
-            <LocaleSwitch />
+            <LocaleSwitch compact />
+            <Link
+              to="/settings/ai"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 px-2 text-xs font-semibold text-z8-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-z8-400 sm:px-3"
+              title={locale === "vi" ? "Cài đặt AI" : "AI settings"}
+              aria-label={locale === "vi" ? "Cài đặt AI" : "AI settings"}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{locale === "vi" ? "Cài AI" : "AI setup"}</span>
+            </Link>
             <Link
               to="/vault"
               className={ICON}

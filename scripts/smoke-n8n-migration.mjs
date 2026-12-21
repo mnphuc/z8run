@@ -74,6 +74,15 @@ try {
       body: { order: { lines: [{ sku: "A-1", quantity: 2 }], paid: false },
         tags: ["việt", 0], note: null, message: "" },
       rustOnly: true,
+    }, {
+      file: "n8n-webhook-last-all-entries.json", path: "migration-last-all-entries", httpStatus: 202,
+      body: [{ order: { lines: [{ sku: "A-1", qty: 0 }], paid: false },
+        labels: ["tiếng Việt", null, ""] }],
+      rustOnly: true,
+    }, {
+      file: "n8n-webhook-response-all-items.json", path: "migration-response-all-items", httpStatus: 202,
+      body: [{ service: "migration", count: 3, active: false }],
+      rustOnly: true,
     }] : []),
     { file: "n8n-webhook-projection.json", path: "migration-project-field", httpStatus: 202,
       cases: projectionCases },

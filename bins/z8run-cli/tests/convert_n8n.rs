@@ -163,3 +163,68 @@ fn imports_utf8_bom_without_reading_server_settings() {
     bytes.extend_from_slice(EXAMPLE.as_bytes());
     assert_eq!(converted(convert_bytes(&bytes))["export_format"], 1);
 }
+
+#[test]
+fn static_response_arrays_preserve_one_item_and_typed_values() {
+    for (name, path, body) in [
+        (
+            "n8n-webhook-last-all-entries.json",
+            "/migration-last-all-entries",
+            json!([{"order":{"lines":[{"sku":"A-1","qty":0}],"paid":false},"labels":["tiếng Việt",null,""]}]),
+        ),
+        (
+            "n8n-webhook-response-all-items.json",
+            "/migration-response-all-items",
+            json!([{"service":"migration","count":3,"active":false}]),
+        ),
+    ] {
+        let export = converted(invoke(&fixture(name)));
+        let flow = &export["flow"];
+        assert_eq!(flow["canvas_nodes"][0]["data"]["config"]["path"], path);
+        assert_eq!(
+            flow["canvas_nodes"][1]["data"]["config"],
+            json!({"outputValue": body})
+        );
+        assert_eq!(flow["canvas_nodes"][2]["data"]["config"]["statusCode"], 202);
+        assert_eq!(flow["canvas_edges"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn array_responses_do_not_widen_import_validation() {
+    let load = |name| serde_json::from_slice::<Value>(&fs::read(fixture(name)).unwrap()).unwrap();
+    let mut last = load("n8n-webhook-last-all-entries.json");
+    last["nodes"][1]["parameters"]["jsonOutput"] =
+        json!(r#"={{ ({"val": $json.body?.value ?? null}) }}"#);
+    let mut reply = load("n8n-webhook-response-all-items.json");
+    reply["nodes"][2]["typeVersion"] = json!(1.4);
+    let mut wrapped = load("n8n-webhook-response-all-items.json");
+    wrapped["nodes"][2]["parameters"]["options"]["responseKey"] = json!("data");
+    let mut credential = load("n8n-webhook-last-all-entries.json");
+    credential["nodes"][0]["credentials"] = json!({"demo":"synthetic-array-secret"});
+    let mut binary = load("n8n-webhook-last-all-entries.json");
+    binary["nodes"][0]["parameters"]["responseData"] = json!("firstEntryBinary");
+    let mut branching = load("n8n-webhook-response-all-items.json");
+    branching["connections"]["Edit Fields"]["main"][0]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"node":"Respond to Webhook","type":"main","index":0}));
+    for (export, reason) in [
+        (
+            last,
+            "Array webhook responses currently require fixed Edit Fields values",
+        ),
+        (reply, "Respond to Webhook 1.5"),
+        (wrapped, "no extra options"),
+        (credential, "no credentials"),
+        (binary, "All Entries"),
+        (branching, "Expected a single main connection"),
+    ] {
+        let result = convert_bytes(&serde_json::to_vec(&export).unwrap());
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("synthetic-array-secret"));
+    }
+}

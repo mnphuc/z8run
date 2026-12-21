@@ -544,9 +544,10 @@ fn convert(workflow: &Value) -> Result<Value> {
         !last
             || params
                 .get("responseData")
-                .is_none_or(|value| value == "firstEntryJson"),
-        "Last-node Webhook supports only First Entry JSON"
+                .is_none_or(|value| { value == "firstEntryJson" || value == "allEntries" }),
+        "Last-node Webhook supports only First Entry JSON or All Entries"
     );
+    let all_entries = last && params["responseData"] == "allEntries";
     let rp = reply.map(|node| &node["parameters"]);
     let status_code = if last {
         last_node_status(params.get("options"))?
@@ -564,10 +565,16 @@ fn convert(workflow: &Value) -> Result<Value> {
         }
     };
     let transform = if let Some(set) = set {
+        let all_incoming = rp.is_some_and(|value| value["respondWith"] == "allIncomingItems");
         ensure!(
-            last || rp.is_some_and(|value| only(value, &["respondWith", "options"])
-                && value["respondWith"] == "firstIncomingItem"),
-            "Edit Fields must feed a response using First Incoming Item"
+            last || rp.is_some_and(|value| {
+                only(value, &["respondWith", "options"])
+                    && (value["respondWith"] == "firstIncomingItem"
+                        || (all_incoming
+                            && is_version(hook_version, &[2.3])
+                            && reply.is_some_and(|node| is_version(&node["typeVersion"], &[1.5]))))
+            }),
+            "Edit Fields must feed First Incoming Item, or All Incoming Items on Webhook 2.3 and Respond to Webhook 1.5"
         );
         if last {
             validate_line(&workflow["connections"], &[hook, set])?;
@@ -577,7 +584,19 @@ fn convert(workflow: &Value) -> Result<Value> {
                 &[hook, set, reply.context("Missing webhook response")?],
             )?;
         }
-        convert_set(set, method)?
+        let selected = convert_set(set, method)?;
+        if all_entries || all_incoming {
+            // In this linear slice a static Edit Fields node produces one
+            // item, so its response array can be formed entirely offline.
+            match selected {
+                Transform::Literal(body) => Transform::Literal(Value::Array(vec![body])),
+                Transform::Projection(_) => {
+                    bail!("Array webhook responses currently require fixed Edit Fields values")
+                }
+            }
+        } else {
+            selected
+        }
     } else {
         let reply = reply.context("Missing webhook response")?;
         let rp = &reply["parameters"];

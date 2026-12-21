@@ -15,7 +15,10 @@ use crate::node_factory;
 use crate::utils::extract::{extract_text, PROMPT_FIELDS};
 use crate::utils::http_helpers::resolve_api_url;
 use crate::utils::node_helpers::{error_output, error_output_with_context};
-use futures_util::StreamExt;
+mod response_stream;
+
+use response_stream::{read_stream, require_text, Protocol};
+use serde_json::Value;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -32,6 +35,7 @@ pub struct LlmNode {
     max_tokens: u64,
     timeout_ms: u64,
     vision: bool, // enable vision mode for image analysis
+    stream: Option<bool>,
     event_tx: Option<broadcast::Sender<EngineEvent>>,
     flow_id: Option<Uuid>,
     node_id: Option<Uuid>,
@@ -71,7 +75,7 @@ impl NodeExecutor for LlmNode {
         let flow_id = msg.trace_id;
         let node_id = msg.source_node;
 
-        let result = if self.event_tx.is_some() {
+        let result = if self.stream.unwrap_or(self.event_tx.is_some()) {
             match self.provider.as_str() {
                 "anthropic" => {
                     self.stream_anthropic(
@@ -148,6 +152,7 @@ impl NodeExecutor for LlmNode {
             "timeout" => timeout_ms: u64,
             "vision" => vision: bool,
         );
+        self.stream = config.get("stream").and_then(Value::as_bool);
         Ok(())
     }
 
@@ -194,6 +199,7 @@ impl LlmNode {
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
+            "stream": false,
         });
 
         let resp = client
@@ -206,23 +212,11 @@ impl LlmNode {
             .await
             .map_err(|e| format!("OpenAI request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        let text = client
-            .read_text(resp)
-            .await
-            .map_err(|e| format!("Failed to read response: {}", e))?;
-
-        if status != 200 {
-            return Err(format!("OpenAI API error ({}): {}", status, text));
-        }
-
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("Parse error: {}", e))?;
+        let json = read_json(client, resp, "OpenAI").await?;
         let content = json["choices"][0]["message"]["content"]
             .as_str()
-            .unwrap_or("")
-            .to_string();
-        Ok(content)
+            .unwrap_or_default();
+        require_text(content.to_owned())
     }
 
     async fn call_anthropic(
@@ -239,6 +233,7 @@ impl LlmNode {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "messages": [{"role": "user", "content": user_content}],
+            "stream": false,
         });
 
         if !self.system_prompt.is_empty() {
@@ -256,24 +251,20 @@ impl LlmNode {
             .await
             .map_err(|e| format!("Anthropic request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        let text = client
-            .read_text(resp)
-            .await
-            .map_err(|e| format!("Failed to read response: {}", e))?;
-
-        if status != 200 {
-            return Err(format!("Anthropic API error ({}): {}", status, text));
+        let json = read_json(client, resp, "Anthropic").await?;
+        let mut content = String::new();
+        if let Some(blocks) = json["content"].as_array() {
+            for block in blocks {
+                if block["type"] == "text" {
+                    content.push_str(
+                        block["text"]
+                            .as_str()
+                            .ok_or("Invalid Anthropic text block")?,
+                    );
+                }
+            }
         }
-
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("Parse error: {}", e))?;
-        // Anthropic returns content as array of blocks
-        let content = json["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        Ok(content)
+        require_text(content)
     }
 
     async fn call_ollama(
@@ -310,23 +301,16 @@ impl LlmNode {
             .await
             .map_err(|e| format!("Ollama request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        let text = client
-            .read_text(resp)
-            .await
-            .map_err(|e| format!("Failed to read response: {}", e))?;
-
-        if status != 200 {
-            return Err(format!("Ollama API error ({}): {}", status, text));
+        let json = read_json(client, resp, "Ollama").await?;
+        if json["done"].as_bool() != Some(true) {
+            return Err("Ollama response did not confirm completion".into());
         }
-
-        let json: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("Parse error: {}", e))?;
-        let content = json["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        Ok(content)
+        require_text(
+            json["message"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
     }
 
     async fn stream_openai(
@@ -368,55 +352,10 @@ impl LlmNode {
             .await
             .map_err(|e| format!("OpenAI request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        if status != 200 {
-            let text = client
-                .read_text(resp)
-                .await
-                .unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(format!("OpenAI API error ({}): {}", status, text));
-        }
+        check_status(&resp, "OpenAI")?;
 
-        let mut stream = resp.bytes_stream();
-        let mut full_text = String::new();
-
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("Stream error: {}", e))?;
-            let text = String::from_utf8_lossy(&bytes);
-
-            for line in text.lines() {
-                if let Some(data) = line.strip_prefix("data: ") {
-                    if data == "[DONE]" {
-                        break;
-                    }
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                        if let Some(content) = json["choices"][0]["delta"]["content"].as_str() {
-                            full_text.push_str(content);
-                            if let Some(tx) = &self.event_tx {
-                                let _ = tx.send(EngineEvent::StreamChunk {
-                                    flow_id,
-                                    node_id,
-                                    chunk: content.to_string(),
-                                    done: false,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Send final done event
-        if let Some(tx) = &self.event_tx {
-            let _ = tx.send(EngineEvent::StreamChunk {
-                flow_id,
-                node_id,
-                chunk: String::new(),
-                done: true,
-            });
-        }
-
-        Ok(full_text)
+        self.finish_stream(client, resp, Protocol::OpenAI, flow_id, node_id)
+            .await
     }
 
     async fn stream_anthropic(
@@ -453,60 +392,10 @@ impl LlmNode {
             .await
             .map_err(|e| format!("Anthropic request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        if status != 200 {
-            let text = client
-                .read_text(resp)
-                .await
-                .unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(format!("Anthropic API error ({}): {}", status, text));
-        }
+        check_status(&resp, "Anthropic")?;
 
-        let mut stream = resp.bytes_stream();
-        let mut full_text = String::new();
-
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("Stream error: {}", e))?;
-            let text = String::from_utf8_lossy(&bytes);
-
-            for line in text.lines() {
-                if let Some(data) = line.strip_prefix("data: ") {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
-                        if let Some(event_type) = json.get("type").and_then(|v| v.as_str()) {
-                            if event_type == "content_block_delta" {
-                                if let Some(delta_text) = json
-                                    .get("delta")
-                                    .and_then(|d| d.get("text"))
-                                    .and_then(|t| t.as_str())
-                                {
-                                    full_text.push_str(delta_text);
-                                    if let Some(tx) = &self.event_tx {
-                                        let _ = tx.send(EngineEvent::StreamChunk {
-                                            flow_id,
-                                            node_id,
-                                            chunk: delta_text.to_string(),
-                                            done: false,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Send final done event
-        if let Some(tx) = &self.event_tx {
-            let _ = tx.send(EngineEvent::StreamChunk {
-                flow_id,
-                node_id,
-                chunk: String::new(),
-                done: true,
-            });
-        }
-
-        Ok(full_text)
+        self.finish_stream(client, resp, Protocol::Anthropic, flow_id, node_id)
+            .await
     }
 
     async fn stream_ollama(
@@ -545,56 +434,66 @@ impl LlmNode {
             .await
             .map_err(|e| format!("Ollama request failed: {}", e))?;
 
-        let status = resp.status().as_u16();
-        if status != 200 {
-            let text = client
-                .read_text(resp)
-                .await
-                .unwrap_or_else(|_| "Unknown error".to_string());
-            return Err(format!("Ollama API error ({}): {}", status, text));
-        }
+        check_status(&resp, "Ollama")?;
 
-        let mut stream = resp.bytes_stream();
-        let mut full_text = String::new();
-
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk.map_err(|e| format!("Stream error: {}", e))?;
-            let text = String::from_utf8_lossy(&bytes);
-
-            for line in text.lines() {
-                if !line.is_empty() {
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(line) {
-                        if let Some(content) = json
-                            .get("message")
-                            .and_then(|m| m.get("content"))
-                            .and_then(|c| c.as_str())
-                        {
-                            full_text.push_str(content);
-                            if let Some(tx) = &self.event_tx {
-                                let _ = tx.send(EngineEvent::StreamChunk {
-                                    flow_id,
-                                    node_id,
-                                    chunk: content.to_string(),
-                                    done: false,
-                                });
-                            }
-                        }
-                    }
-                }
+        self.finish_stream(client, resp, Protocol::Ollama, flow_id, node_id)
+            .await
+    }
+    async fn finish_stream(
+        &self,
+        client: &crate::egress::EgressClient,
+        resp: reqwest::Response,
+        protocol: Protocol,
+        flow_id: Uuid,
+        node_id: Uuid,
+    ) -> Result<String, String> {
+        let emit = |chunk: String, done| {
+            if let Some(tx) = &self.event_tx {
+                let _ = tx.send(EngineEvent::StreamChunk {
+                    flow_id,
+                    node_id,
+                    chunk,
+                    done,
+                });
             }
-        }
+        };
+        let result = read_stream(
+            resp,
+            protocol,
+            client.policy().max_response_bytes(),
+            |fragment| {
+                emit(fragment.to_owned(), false);
+            },
+        )
+        .await?;
+        emit(String::new(), true);
+        Ok(result)
+    }
+}
 
-        // Send final done event
-        if let Some(tx) = &self.event_tx {
-            let _ = tx.send(EngineEvent::StreamChunk {
-                flow_id,
-                node_id,
-                chunk: String::new(),
-                done: true,
-            });
-        }
+async fn read_json(
+    client: &crate::egress::EgressClient,
+    resp: reqwest::Response,
+    provider: &str,
+) -> Result<Value, String> {
+    check_status(&resp, provider)?;
+    let json: Value = client
+        .read_json(resp)
+        .await
+        .map_err(|e| format!("Invalid {provider} JSON response: {e}"))?;
+    if !json.is_object() || json.get("error").is_some_and(|error| !error.is_null()) {
+        return Err(format!("{provider} returned an invalid or error response"));
+    }
+    Ok(json)
+}
 
-        Ok(full_text)
+fn check_status(resp: &reqwest::Response, provider: &str) -> Result<(), String> {
+    let status = resp.status().as_u16();
+    if status == 200 {
+        Ok(())
+    } else {
+        // Provider-controlled error bodies are not included in workflow payloads or logs.
+        Err(format!("{provider} API error ({status})"))
     }
 }
 
@@ -701,6 +600,7 @@ provider: "openai".to_string(),
     max_tokens: 1024,
     timeout_ms: 30000,
     vision: false,
+    stream: None,
     event_tx: None,
     flow_id: None,
     node_id: None

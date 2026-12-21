@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, Notify, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, Notify, RwLock};
 use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
@@ -351,17 +351,34 @@ fn truncate_redacted(value: &serde_json::Value) -> serde_json::Value {
 /// Routes a node's output messages to its downstream channels, emitting a
 /// `MessageSent` event per delivery. A message goes to a target when its
 /// `source_port` matches the edge's port, or when the node has a single
-/// outgoing channel (the common pass-through case).
+/// ordinary outgoing channel (the legacy pass-through case). Error outputs
+/// require an explicit error edge; an unhandled error fails the execution.
 async fn dispatch_outputs(
     messages: &[FlowMessage],
     out_channels: &[(String, Uuid, mpsc::Sender<FlowMessage>)],
     event_tx: &broadcast::Sender<EngineEvent>,
     flow_id: Uuid,
     node_id: Uuid,
-) {
+) -> Z8Result<()> {
+    // Validate the batch before forwarding anything. Do not expose arbitrary
+    // provider error bodies through persisted history or workflow events.
+    if messages.iter().any(|msg| msg.source_port == "error")
+        && !out_channels.iter().any(|(port, _, _)| port == "error")
+    {
+        let message = "Unhandled error output; connect the node's error port".to_string();
+        let _ = event_tx.send(EngineEvent::NodeError {
+            flow_id,
+            node_id,
+            error: message.clone(),
+        });
+        return Err(Z8Error::NodeExecution { node_id, message });
+    }
+
     for msg in messages {
         for (port, to_node, tx) in out_channels {
-            if msg.source_port == *port || out_channels.len() == 1 {
+            let legacy_pass_through =
+                out_channels.len() == 1 && msg.source_port != "error" && port != "error";
+            if msg.source_port == *port || legacy_pass_through {
                 let _ = event_tx.send(EngineEvent::MessageSent {
                     flow_id,
                     from_node: node_id,
@@ -375,6 +392,7 @@ async fn dispatch_outputs(
             }
         }
     }
+    Ok(())
 }
 
 impl FlowEngine {
@@ -439,13 +457,13 @@ impl FlowEngine {
         flow: Flow,
         trigger_msg: Option<FlowMessage>,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, trigger_msg, false, None, None)
+        self.execute_inner(flow, trigger_msg, false, None, None, None)
             .await
     }
 
     /// Starts a fresh run only if the flow has no active execution.
     pub async fn execute_if_idle(&self, flow: Flow) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true, None, None).await
+        self.execute_inner(flow, None, true, None, None, None).await
     }
 
     /// Starts a webhook execution with the handler selected from its published snapshot.
@@ -455,8 +473,28 @@ impl FlowEngine {
         trigger: FlowMessage,
         failure_handler: Option<FailureHandlerRef>,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, Some(trigger), false, failure_handler, None)
+        self.execute_inner(flow, Some(trigger), false, failure_handler, None, None)
             .await
+    }
+
+    /// Starts a webhook with a private signal delivered only if this run fails.
+    /// Clean completion and cancellation drop the signal without sending.
+    pub async fn execute_webhook_with_failure_signal(
+        &self,
+        flow: Flow,
+        trigger: FlowMessage,
+        failure_handler: Option<FailureHandlerRef>,
+        failed: oneshot::Sender<()>,
+    ) -> Z8Result<Uuid> {
+        self.execute_inner(
+            flow,
+            Some(trigger),
+            false,
+            failure_handler,
+            None,
+            Some(failed),
+        )
+        .await
     }
 
     /// Starts a handler execution without any downstream failure handler.
@@ -465,7 +503,7 @@ impl FlowEngine {
         flow: Flow,
         trigger: FlowMessage,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, Some(trigger), true, None, None)
+        self.execute_inner(flow, Some(trigger), true, None, None, None)
             .await
     }
 
@@ -480,7 +518,7 @@ impl FlowEngine {
         flow: Flow,
         trace: Uuid,
     ) -> Z8Result<Uuid> {
-        self.execute_inner(flow, None, true, None, Some(trace))
+        self.execute_inner(flow, None, true, None, Some(trace), None)
             .await
     }
 
@@ -491,6 +529,7 @@ impl FlowEngine {
         require_idle: bool,
         failure_handler: Option<FailureHandlerRef>,
         trace_override: Option<Uuid>,
+        failed: Option<oneshot::Sender<()>>,
     ) -> Z8Result<Uuid> {
         let trace_id = trace_override
             .or_else(|| trigger_msg.as_ref().map(|m| m.trace_id))
@@ -579,6 +618,9 @@ impl FlowEngine {
                     }
                     Err(e) => {
                         error!(error = %e, "Flow failed");
+                        if let Some(failed) = failed {
+                            let _ = failed.send(());
+                        }
                         let _ = engine.event_tx.send(EngineEvent::FlowError {
                             flow_id,
                             trace_id,
@@ -722,7 +764,7 @@ impl FlowEngine {
                                     outputs.first().map(|m| truncate_payload(&m.payload));
                             }
                             dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                                .await;
+                                .await?;
                             next = receiver.recv().await;
                         }
                     } else {
@@ -754,7 +796,7 @@ impl FlowEngine {
                         let outputs = executor.process(root_msg).await?;
                         output_preview = outputs.first().map(|m| truncate_payload(&m.payload));
                         dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                            .await;
+                            .await?;
                     }
 
                     let duration_us = start.elapsed().as_micros() as u64;
@@ -905,6 +947,60 @@ mod tests {
         let debug = Node::new("Debug", "debug").with_input("input", PortType::Any);
         flow.add_node(debug);
         flow
+    }
+
+    #[tokio::test]
+    async fn unmatched_error_output_fails_before_forwarding_other_outputs() {
+        let flow_id = Uuid::now_v7();
+        let node_id = Uuid::now_v7();
+        let sink_id = Uuid::now_v7();
+        let trace = Uuid::now_v7();
+        let (events, _) = broadcast::channel(8);
+        let (tx, mut rx) = mpsc::channel(8);
+        let outputs = [
+            FlowMessage::new(node_id, "response", serde_json::json!("ok"), trace),
+            FlowMessage::new(
+                node_id,
+                "error",
+                serde_json::json!("private details"),
+                trace,
+            ),
+        ];
+        let err = dispatch_outputs(
+            &outputs,
+            &[("response".to_string(), sink_id, tx)],
+            &events,
+            flow_id,
+            node_id,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, Z8Error::NodeExecution { node_id: id, .. } if id == node_id));
+        assert!(!err.to_string().contains("private details"));
+        assert!(rx.try_recv().is_err());
+        assert!(dispatch_outputs(&outputs, &[], &events, flow_id, node_id)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn successful_output_cannot_take_the_only_error_edge() {
+        let flow_id = Uuid::now_v7();
+        let node_id = Uuid::now_v7();
+        let sink_id = Uuid::now_v7();
+        let (events, _) = broadcast::channel(8);
+        let (tx, mut rx) = mpsc::channel(8);
+        let output = FlowMessage::new(node_id, "response", serde_json::Value::Null, Uuid::now_v7());
+        dispatch_outputs(
+            &[output],
+            &[("error".to_string(), sink_id, tx)],
+            &events,
+            flow_id,
+            node_id,
+        )
+        .await
+        .unwrap();
+        assert!(rx.try_recv().is_err());
     }
 
     /// FUNC-005: once a flow reaches a terminal state it must be removed from

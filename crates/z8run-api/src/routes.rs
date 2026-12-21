@@ -1684,10 +1684,12 @@ async fn hook_handler(
     let (tx, rx) = tokio::sync::oneshot::channel();
     state.webhook_responders.write().await.insert(trace_id, tx);
 
+    // A private signal wakes only this waiting hook when its execution fails.
+    let (failed_tx, failed_rx) = tokio::sync::oneshot::channel();
     // Execute the flow with the trigger message
     match state
         .engine
-        .execute_webhook(
+        .execute_webhook_with_failure_signal(
             exec_flow,
             trigger_msg,
             crate::error_workflow::target(&snapshot).map(|target_id| {
@@ -1696,6 +1698,7 @@ async fn hook_handler(
                     target_id,
                 }
             }),
+            failed_tx,
         )
         .await
     {
@@ -1711,10 +1714,10 @@ async fn hook_handler(
     }
 
     // Wait for the response from http-out (with timeout)
-    await_flow_response(flow_id, trace_id, rx, &state).await
+    await_flow_response(flow_id, trace_id, rx, failed_rx, &state).await
 }
 
-/// Shared logic: waits for the oneshot response from http-out node.
+/// Waits for the response from http-out or for the matching run to fail.
 ///
 /// `trace_id` is the key under which the responder was registered in
 /// `state.webhook_responders` (see `hook_handler`), so cleanup on
@@ -1724,12 +1727,28 @@ async fn hook_handler(
 async fn await_flow_response(
     flow_id: Uuid,
     trace_id: Uuid,
-    rx: tokio::sync::oneshot::Receiver<z8run_core::nodes::http_out::WebhookResponse>,
+    mut rx: tokio::sync::oneshot::Receiver<z8run_core::nodes::http_out::WebhookResponse>,
+    failed_rx: tokio::sync::oneshot::Receiver<()>,
     state: &Arc<AppState>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let timeout = state.hook_limits.timeout;
-    match tokio::time::timeout(timeout, rx).await {
-        Ok(Ok(response)) => {
+    let response = tokio::time::timeout(timeout, async {
+        let failed = async {
+            if failed_rx.await.is_err() {
+                // Cancellation and ordinary completion are not failure signals.
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            // Honor an http-out response already sent by the workflow.
+            biased;
+            response = &mut rx => Some(response),
+            () = failed => None,
+        }
+    })
+    .await;
+    match response {
+        Ok(Some(Ok(response))) => {
             info!(
                 flow_id = %flow_id,
                 status = response.status,
@@ -1738,7 +1757,14 @@ async fn await_flow_response(
             let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::OK);
             (status, Json(response.body))
         }
-        Ok(Err(_)) => {
+        Ok(None) => {
+            state.webhook_responders.write().await.remove(&trace_id);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "Flow execution failed"})),
+            )
+        }
+        Ok(Some(Err(_))) => {
             warn!(flow_id = %flow_id, "Response channel dropped");
             state.webhook_responders.write().await.remove(&trace_id);
             (

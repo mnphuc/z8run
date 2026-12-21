@@ -2616,6 +2616,45 @@ export function ConfigPanel() {
           />
         </div>
 
+        {nodeType === "llm" && (
+          <div>
+            <label
+              htmlFor="config-llm-stream"
+              className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider block mb-1"
+            >
+              Model response mode
+            </label>
+            <select
+              id="config-llm-stream"
+              className={inputClass}
+              value={
+                typeof config.stream === "boolean"
+                  ? String(config.stream)
+                  : "auto"
+              }
+              aria-describedby="config-llm-stream-hint"
+              onChange={(event) => {
+                const mode = event.target.value;
+                handleConfigChange(
+                  "stream",
+                  mode === "auto" ? undefined : mode === "true",
+                );
+              }}
+            >
+              <option value="auto">Automatic (default)</option>
+              <option value="true">Stream model response</option>
+              <option value="false">Wait for the full model response</option>
+            </select>
+            <p
+              id="config-llm-stream-hint"
+              className="mt-1 text-[11px] text-slate-400"
+            >
+              Only changes how z8run receives the model response. The next node
+              still receives the full text.
+            </p>
+          </div>
+        )}
+
         {/* Configuration section */}
         {Object.keys(config).length > 0 && (
           <div>
@@ -2627,6 +2666,8 @@ export function ConfigPanel() {
             </div>
             <div className="space-y-2.5">
               {Object.entries(config).map(([key, value]) => {
+                if (nodeType === "llm" && key === "stream") return null;
+
                 // Hide language field when it's paired with a code field (handled by CodeEditor)
                 if (key === "language" && config.code !== undefined) {
                   return null;

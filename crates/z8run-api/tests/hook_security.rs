@@ -114,6 +114,9 @@ async fn test_app() -> (Router, Arc<AppState>, Arc<ScriptedModel>) {
     std::env::set_var("Z8_HOOK_MAX_BODY_BYTES", "4096");
     std::env::set_var("Z8_HOOK_MAX_CONCURRENCY", "1");
     std::env::set_var("Z8_HOOK_TIMEOUT_SECS", "1");
+    // Allow the disposable loopback model used by the LLM routing regression.
+    std::env::set_var("Z8_EGRESS_POLICY", "strict");
+    std::env::set_var("Z8_EGRESS_ALLOW", "127.0.0.1");
 
     // A single shared connection keeps the in-memory database alive.
     let (flows, users, executions, vault) = backends().await;
@@ -840,19 +843,19 @@ async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &st
         StatusCode::OK
     );
     assert!(hook(app, &source, "/errors", None).await.is_server_error());
-    assert_eq!(
-        state
-            .executions
-            .get_history(sink_id, 50)
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(
-        state.executions.get_history(sink_id, 50).await.unwrap()[0].status,
-        "error"
-    );
+    // The hook returns immediately on failure, before the background recorder
+    // necessarily finishes dispatching and recording the handler run.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let rows = state.executions.get_history(sink_id, 50).await.unwrap();
+            if rows.len() == 2 && rows[0].status == "error" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("second handler execution was not recorded as error");
     assert!(state
         .executions
         .get_history(uuid::Uuid::parse_str(&next).unwrap(), 50)
@@ -875,6 +878,144 @@ async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &st
             .len(),
         2
     );
+}
+
+/// Exercise the real LLM node and published HTTP workflow against a local
+/// provider. A quota response may only reach an explicitly wired error branch.
+async fn check_llm_error_routing(app: &Router, state: &AppState, owner: &str) {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let received = requests.clone();
+    let mock = Router::new().route(
+        "/{scenario}/chat/completions",
+        axum::routing::post(
+            move |axum::extract::Path(scenario): axum::extract::Path<String>,
+                  axum::Json(body): axum::Json<Value>| {
+                let received = received.clone();
+                async move {
+                    received.fetch_add(1, Ordering::SeqCst);
+                    if scenario == "rate-limited" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            axum::Json(json!({"error": "synthetic provider detail"})),
+                        )
+                            .into_response();
+                    }
+                    if body["stream"] == true {
+                        (
+                            [("content-type", "text/event-stream")],
+                            concat!(
+                                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Xin chào\"},\"finish_reason\":null}]}\n\n",
+                                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                                "data: [DONE]\n\n"
+                            ),
+                        )
+                            .into_response()
+                    } else {
+                        axum::Json(json!({"choices":[{"message":{"content":"Xin chào"},
+                            "finish_reason":"stop"}]}))
+                        .into_response()
+                    }
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local model");
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    for (scenario, response_edge, error_edge, expected_status, execution_status) in [
+        (
+            "rate-limited",
+            true,
+            false,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "error",
+        ),
+        (
+            "rate-limited",
+            true,
+            true,
+            StatusCode::BAD_GATEWAY,
+            "completed",
+        ),
+        (
+            "rate-limited",
+            false,
+            true,
+            StatusCode::BAD_GATEWAY,
+            "completed",
+        ),
+        ("ok", true, true, StatusCode::OK, "completed"),
+    ] {
+        let mut nodes = vec![
+            trigger("hook", "/ai", json!({})),
+            json!({"id":"llm", "data":{"type":"llm", "outputs":[
+                {"id":"response","type":"object"},{"id":"error","type":"any"}
+            ], "config":{
+                "provider":"openai", "model":"local-lint-test",
+                "apiKey":uuid::Uuid::new_v4().to_string(),
+                "baseUrl":format!("http://{address}/{scenario}")
+            }}}),
+        ];
+        let mut edges = vec![edge("hook", "llm")];
+        if response_edge {
+            nodes.push(http_out("success", 200));
+            edges.push(json!({"source":"llm","target":"success","sourceHandle":"response"}));
+        }
+        if error_edge {
+            nodes.push(http_out("failure", 502));
+            edges.push(json!({"source":"llm","target":"failure","sourceHandle":"error"}));
+        }
+        let flow = create_flow(app, owner, nodes, edges).await;
+        assert_eq!(deploy(app, owner, &flow).await.0, StatusCode::OK);
+
+        let mut events = state.engine.subscribe_events();
+        let previous = requests.load(Ordering::SeqCst);
+        let (status, body) = send(
+            app,
+            "POST",
+            &format!("/hook/{flow}/ai"),
+            None,
+            Some(json!("Synthetic test")),
+        )
+        .await;
+        assert_eq!(requests.load(Ordering::SeqCst), previous + 1);
+        assert_eq!(status, expected_status, "{scenario}: {body}");
+        match expected_status {
+            StatusCode::OK => assert_eq!(body["text"], "Xin chào"),
+            StatusCode::INTERNAL_SERVER_ERROR => {
+                assert_eq!(body, json!({"error":"Flow execution failed"}));
+            }
+            _ => assert!(body["error"].is_string(), "{body}"),
+        }
+        let flow_id = uuid::Uuid::parse_str(&flow).unwrap();
+        let trace = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let z8run_core::engine::EngineEvent::FlowStarted {
+                    flow_id: observed,
+                    trace_id,
+                    ..
+                } = events.recv().await.unwrap()
+                {
+                    if observed == flow_id {
+                        break trace_id;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("hook execution did not start");
+        let record = await_execution(app, owner, &flow, &json!(trace)).await;
+        assert_eq!(record["status"], execution_status);
+        assert!(!record.to_string().contains("synthetic provider detail"));
+    }
+
+    server.abort();
 }
 
 async fn check_manual_subflows(app: &Router, state: &AppState, alice: &str, bob: &str) {
@@ -2252,6 +2393,7 @@ async fn hook_and_flow_ownership_security() {
     check_failed_run_retry(&app, &state, &alice, &bob).await;
     check_pinned_retry_revision(&app, &state, &alice, &bob).await;
     check_webhook_error_workflow(&app, &state, &alice, &bob).await;
+    check_llm_error_routing(&app, &state, &alice).await;
     check_manual_subflows(&app, &state, &alice, &bob).await;
     check_published_subflows(&app, &state, &alice, &bob).await;
     check_google_calendar_import_requires_vault(&app, &alice, &bob).await;

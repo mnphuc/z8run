@@ -582,6 +582,28 @@ z8run ships with 39 built-in nodes (the authoritative list is the `register_node
 | **AI** | LLM, Embeddings, Classifier, Prompt Template, Text Splitter, Vector Store, Structured Output, Summarizer, AI Agent, Image Gen, STT, TTS |
 | **Integration** | Twilio (SMS/Call/Lookup), WhatsApp, CRM (HubSpot/Salesforce), Conversation Memory, Human Handoff |
 
+### LLM response mode
+
+In the LLM node, **Model response mode** can be Automatic (previous behavior),
+Stream model response, or Wait for the full model response. For JSON configs,
+use an omitted `stream`, `"stream": true`, or `"stream": false`, respectively.
+Downstream nodes receive full text only after the model response completes.
+
+Malformed, truncated, or empty text responses go to the LLM node's **Error**
+port. Wire this port explicitly if the workflow should recover or send its own
+HTTP response. If an error output is unhandled, the run fails; a waiting
+webhook receives a generic HTTP 500 rather than a success response.
+
+Optional loopback regression smoke (synthetic model and disposable database):
+
+```sh
+cargo build --locked -p z8run-cli
+node scripts/smoke-ai-runtime.mjs ./target/debug/z8run
+node scripts/smoke-ai-runtime-providers.mjs ./target/debug/z8run
+```
+
+Node.js runs the smoke harness only; it is not needed to run z8run.
+
 ## Roadmap
 
 - [x] Core engine with DAG validation and topological scheduling

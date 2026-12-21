@@ -6,6 +6,7 @@
 mod desktop;
 mod init;
 mod interval_schedule;
+mod model_cli;
 mod secrets;
 
 use clap::{Parser, Subcommand};
@@ -83,6 +84,20 @@ enum Commands {
         action: interval_schedule::Action,
     },
 
+    /// Start the opt-in text-only CLI gateway on a separate isolated Linux worker
+    ModelCli {
+        #[arg(long, value_enum)]
+        provider: model_cli::Provider,
+        #[arg(long)]
+        executable: std::path::PathBuf,
+        #[arg(long, default_value_t = 7710)]
+        port: u16,
+        #[arg(long, default_value_t = 25)]
+        timeout_secs: u64,
+        #[arg(long)]
+        acknowledge_isolated_worker: bool,
+    },
+
     /// Plugin management
     Plugin {
         #[command(subcommand)]
@@ -126,6 +141,24 @@ enum PluginAction {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // The isolated worker must never load the workflow server's .env or DB config.
+    if let Some(Commands::ModelCli {
+        provider,
+        executable,
+        port,
+        timeout_secs,
+        acknowledge_isolated_worker,
+    }) = Cli::parse().command
+    {
+        return model_cli::serve(
+            provider,
+            executable,
+            port,
+            timeout_secs,
+            acknowledge_isolated_worker,
+        )
+        .await;
+    }
     // Load .env file (silently ignore if not found)
     dotenvy::dotenv().ok();
 
@@ -179,6 +212,9 @@ fn data_dir_for(cli: &Cli) -> String {
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let data_dir = data_dir_for(&cli);
     match cli.command {
+        Some(Commands::ModelCli { .. }) => anyhow::bail!(
+            "Start the isolated worker explicitly before loading server configuration"
+        ),
         None => cmd_desktop(data_dir).await?,
         Some(Commands::Init {
             db_url,

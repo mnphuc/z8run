@@ -621,6 +621,9 @@ function SmartConfigField({
     "image-gen",
   ];
 
+  const isCliProvider = ["codex-cli", "claude-cli"].includes(
+    String(allConfig?.provider),
+  );
   // AI Provider dropdown
   if (fieldKey === "provider" && AI_NODE_TYPES.includes(nodeType)) {
     const providers =
@@ -633,6 +636,15 @@ function SmartConfigField({
             { value: "openai", label: "OpenAI" },
             { value: "anthropic", label: "Anthropic" },
             { value: "ollama", label: "Ollama (Local)" },
+            ...(nodeType === "llm"
+              ? [
+                  { value: "codex-cli", label: "Codex CLI (isolated worker)" },
+                  {
+                    value: "claude-cli",
+                    label: "Claude Code CLI (isolated worker)",
+                  },
+                ]
+              : []),
           ];
     return (
       <select
@@ -666,10 +678,25 @@ function SmartConfigField({
               embeddings: "nomic-embed-text",
             },
             stability: { "image-gen": "stable-diffusion-xl-1024-v1-0" },
+            "codex-cli": { llm: "codex-cli" },
+            "claude-cli": { llm: "claude-cli" },
           };
           const defaultModel = defaultModels[newProvider]?.[nodeType] ?? "";
           if (onBatchConfigChange) {
-            onBatchConfigChange({ provider: newProvider, model: defaultModel });
+            const nextIsCli =
+              newProvider === "codex-cli" || newProvider === "claude-cli";
+            onBatchConfigChange({
+              provider: newProvider,
+              model: defaultModel,
+              ...(nextIsCli || isCliProvider
+                ? {
+                    baseUrl: "",
+                    apiKey: "",
+                    vision: false,
+                    stream: nextIsCli ? false : undefined,
+                  }
+                : {}),
+            });
           } else {
             onChange(newProvider);
           }
@@ -689,6 +716,11 @@ function SmartConfigField({
   if (fieldKey === "model" && AI_NODE_TYPES.includes(nodeType)) {
     const provider = String(allConfig?.provider ?? "openai");
 
+    if (isCliProvider) {
+      return (
+        <span className="text-xs text-slate-300">Worker default model</span>
+      );
+    }
     const MODELS_BY_PROVIDER: Record<
       string,
       Record<string, { value: string; label: string }[]>
@@ -831,8 +863,8 @@ function SmartConfigField({
       <VaultCredentialField
         value={String(value ?? "")}
         onChange={(v) => onChange(v)}
-        placeholder="sk-..."
-        suggestedKeyName={`${String(allConfig?.provider ?? nodeType)}-api-key`}
+        placeholder={isCliProvider ? "Worker bridge token" : "sk-..."}
+        suggestedKeyName={`${String(allConfig?.provider ?? nodeType)}-${isCliProvider ? "bridge-token" : "api-key"}`}
       />
     );
   }
@@ -845,7 +877,11 @@ function SmartConfigField({
         type="text"
         value={String(value ?? "")}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="Custom endpoint (optional)"
+        placeholder={
+          isCliProvider
+            ? "https://worker.example/v1"
+            : "Custom endpoint (optional)"
+        }
         className={inputClass}
       />
     );
@@ -2527,6 +2563,9 @@ export function ConfigPanel() {
   if (nodeType === "json" && config.action === "filter_array_eq") {
     config = { path: "", equals: "", ...config };
   }
+  const cliWorker =
+    nodeType === "llm" &&
+    ["codex-cli", "claude-cli"].includes(String(config.provider));
   const inputs = data.inputs ?? [];
   const outputs = data.outputs ?? [];
   const status: NodeStatus = data.status ?? "idle";
@@ -2616,7 +2655,7 @@ export function ConfigPanel() {
           />
         </div>
 
-        {nodeType === "llm" && (
+        {nodeType === "llm" && !cliWorker && (
           <div>
             <label
               htmlFor="config-llm-stream"
@@ -2655,6 +2694,13 @@ export function ConfigPanel() {
           </div>
         )}
 
+        {cliWorker && (
+          <p className="text-[11px] text-slate-400">
+            Text only. Set the isolated worker URL (including /v1) and its
+            bridge token. Keep the model provider API key on the worker.
+          </p>
+        )}
+
         {/* Configuration section */}
         {Object.keys(config).length > 0 && (
           <div>
@@ -2667,6 +2713,11 @@ export function ConfigPanel() {
             <div className="space-y-2.5">
               {Object.entries(config).map(([key, value]) => {
                 if (nodeType === "llm" && key === "stream") return null;
+                if (
+                  cliWorker &&
+                  ["temperature", "maxTokens", "vision"].includes(key)
+                )
+                  return null;
 
                 // Hide language field when it's paired with a code field (handled by CodeEditor)
                 if (key === "language" && config.code !== undefined) {

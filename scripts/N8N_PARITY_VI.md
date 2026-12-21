@@ -51,3 +51,24 @@ node scripts/smoke-limit-parity.mjs ./target/debug/z8run
 So sánh giá trị và thứ tự, không khẳng định tương đương engine n8n, item
 linking hay behavior khi không còn item. Rust unit tests kiểm riêng cấu hình
 sai và dữ liệu không phải mảng.
+
+## Split Out: mảng trong một đối tượng
+
+Theo [tài liệu Split Out](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.splitout),
+bản Rust độc lập tách một trường mảng cấp cao nhất thành từng tin riêng, đặt
+phần tử vào trường chỉ định và chép các trường được chọn từ dữ liệu nguồn.
+Mảng rỗng phát không tin; thiếu mảng hoặc sai kiểu báo lỗi. Giới hạn mỗi đầu
+vào là 1.000 phần tử và 8 MiB dữ liệu lặp. Bộ đệm của flow vẫn có giới hạn
+riêng: khi đầy, flow báo lỗi thay vì đợi một bước chưa được lên lịch.
+
+Ca engine gửi hai đơn có cùng SKU và một đơn rỗng qua Loop → Mapper →
+Split Out → Mapper; mỗi dòng còn đúng mã đơn, không có dòng từ đơn rỗng.
+Mã đơn được giữ **trực tiếp trong dữ liệu**, không phải hỗ trợ [liên kết item
+kiểu n8n](https://docs.n8n.io/build/work-with-data/reference-data/link-data-items/how-items-link-through-workflows.md).
+Chưa có đối chiếu chạy n8n cho ca này, biểu thức tham chiếu node cũ, đường dẫn
+lồng, binary, giữ tất cả trường hoặc nhập tự động Split Out.
+
+[Merge Append](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.merge)
+là bước riêng: engine hiện đưa các cạnh vào một hàng đợi cho mỗi node, chưa
+chuyển tên cổng đích vào executor. Cần biết từng cổng đã kết thúc và phân biệt
+cổng có kết nối nhưng rỗng với cổng chưa nối trước khi gộp theo thứ tự cổng.

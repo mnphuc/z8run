@@ -52,6 +52,8 @@ const VI_FIELD_LABELS: Record<string, string> = {
   token: "Token",
   limit: "Giới hạn",
   field: "Trường dữ liệu",
+  itemField: "Tên trường kết quả",
+  includeFields: "Trường giữ lại (cách nhau bằng dấu phẩy)",
   value: "Giá trị",
   unit: "Đơn vị",
   equals: "Bằng",

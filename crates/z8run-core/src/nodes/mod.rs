@@ -36,6 +36,7 @@ pub mod mqtt;
 pub mod prompt_template;
 pub mod sanitize;
 pub mod structured_output;
+pub mod split_out;
 pub mod stt;
 pub mod summarizer;
 pub mod switch;
@@ -218,6 +219,10 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         .await;
     engine
         .register_node_type(Arc::new(limit::LimitNodeFactory) as Arc<dyn NodeExecutorFactory>)
+        .await;
+
+    engine
+        .register_node_type(Arc::new(split_out::SplitOutNodeFactory) as Arc<dyn NodeExecutorFactory>)
         .await;
 
     // Security nodes

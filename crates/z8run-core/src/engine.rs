@@ -353,7 +353,7 @@ fn truncate_redacted(value: &serde_json::Value) -> serde_json::Value {
 /// `source_port` matches the edge's port, or when the node has a single
 /// ordinary outgoing channel (the legacy pass-through case). Error outputs
 /// require an explicit error edge; an unhandled error fails the execution.
-async fn dispatch_outputs(
+fn dispatch_outputs(
     messages: &[FlowMessage],
     out_channels: &[(String, Uuid, mpsc::Sender<FlowMessage>)],
     event_tx: &broadcast::Sender<EngineEvent>,
@@ -379,6 +379,25 @@ async fn dispatch_outputs(
             let legacy_pass_through =
                 out_channels.len() == 1 && msg.source_port != "error" && port != "error";
             if msg.source_port == *port || legacy_pass_through {
+                // This run completes the producing step before scheduling
+                // the receiver. A full buffer cannot drain while we wait.
+                let permit = match tx.try_reserve() {
+                    Ok(permit) => permit,
+                    Err(mpsc::error::TrySendError::Full(())) => {
+                        let message = "Downstream buffer capacity exceeded".to_string();
+                        let _ = event_tx.send(EngineEvent::NodeError {
+                            flow_id,
+                            node_id,
+                            error: message.clone(),
+                        });
+                        return Err(Z8Error::NodeExecution { node_id, message });
+                    }
+                    Err(mpsc::error::TrySendError::Closed(())) => {
+                        warn!("Channel closed when sending to node {}", to_node);
+                        continue;
+                    }
+                };
+                permit.send(msg.clone());
                 let _ = event_tx.send(EngineEvent::MessageSent {
                     flow_id,
                     from_node: node_id,
@@ -386,9 +405,6 @@ async fn dispatch_outputs(
                     message_id: msg.id,
                     payload_preview: Some(truncate_payload(&msg.payload)),
                 });
-                if tx.send(msg.clone()).await.is_err() {
-                    warn!("Channel closed when sending to node {}", to_node);
-                }
             }
         }
     }
@@ -763,8 +779,7 @@ impl FlowEngine {
                                 output_preview =
                                     outputs.first().map(|m| truncate_payload(&m.payload));
                             }
-                            dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                                .await?;
+                            dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)?;
                             next = receiver.recv().await;
                         }
                     } else {
@@ -795,8 +810,7 @@ impl FlowEngine {
                         };
                         let outputs = executor.process(root_msg).await?;
                         output_preview = outputs.first().map(|m| truncate_payload(&m.payload));
-                        dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)
-                            .await?;
+                        dispatch_outputs(&outputs, &out_channels, &event_tx, flow_id, node_id)?;
                     }
 
                     let duration_us = start.elapsed().as_micros() as u64;
@@ -973,14 +987,11 @@ mod tests {
             flow_id,
             node_id,
         )
-        .await
         .unwrap_err();
         assert!(matches!(err, Z8Error::NodeExecution { node_id: id, .. } if id == node_id));
         assert!(!err.to_string().contains("private details"));
         assert!(rx.try_recv().is_err());
-        assert!(dispatch_outputs(&outputs, &[], &events, flow_id, node_id)
-            .await
-            .is_err());
+        assert!(dispatch_outputs(&outputs, &[], &events, flow_id, node_id).is_err());
     }
 
     #[tokio::test]
@@ -998,7 +1009,6 @@ mod tests {
             flow_id,
             node_id,
         )
-        .await
         .unwrap();
         assert!(rx.try_recv().is_err());
     }

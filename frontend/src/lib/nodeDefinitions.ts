@@ -486,6 +486,16 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
   },
 
   {
+    type: "split-out",
+    label: "Split Out",
+    category: "data",
+    icon: "Layers",
+    description: "Emit one item per array element and keep selected fields",
+    inputs: [{ id: "input", name: "Input", type: "object" }],
+    outputs: [{ id: "output", name: "Output", type: "object" }],
+    defaultConfig: { field: "items", itemField: "item", includeFields: "" },
+  },
+  {
     type: "limit",
     label: "Limit",
     category: "data",

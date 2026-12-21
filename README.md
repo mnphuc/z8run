@@ -604,6 +604,49 @@ node scripts/smoke-ai-runtime-providers.mjs ./target/debug/z8run
 
 Node.js runs the smoke harness only; it is not needed to run z8run.
 
+### CLI models (experimental)
+
+The **LLM** node can use **Codex CLI (isolated worker)** or **Claude Code CLI
+(isolated worker)**. This is text-only, non-streaming inference, not an agent
+with access to the workflow server's shell, browser, or code. The normal z8run
+server does not execute either CLI and never needs their provider API keys.
+
+Run a separate non-root Linux container/VM per provider. Do not mount the z8run
+database, secrets, host home/workspace, sockets, or other project files in the
+worker. Use a clean image with no administrator-configured MCP, hooks, or custom
+tools, constrain network access to the chosen provider and limit the provider
+key's budget. CLI flags are defense in depth, not the isolation boundary.
+The worker does not inherit the server's environment, installs nothing, and
+does not read a subscription login. Use a tested, pinned CLI that supports the
+flags in the adapter; for Claude, bare mode requires Claude Code v2.1.286 or
+later and an `ANTHROPIC_API_KEY`. Codex reads a `CODEX_API_KEY`. Load the key
+and a separately generated `Z8_MODEL_CLI_TOKEN` (32–128 URL-safe characters)
+through the worker's secret manager, not a workflow or command history.
+
+```sh
+# Run inside the isolated Linux worker. Use one instance per provider.
+z8run model-cli --provider codex --executable /absolute/path/to/codex --acknowledge-isolated-worker
+z8run model-cli --provider claude --executable /absolute/path/to/claude --acknowledge-isolated-worker
+```
+
+The worker binds to `127.0.0.1:7710`. For a separate host, access it only through
+an authenticated private HTTPS proxy (do not publish the worker); restrict the
+z8run outbound allowlist to the approved proxy. In the LLM node, set **Base
+Url** to the worker's `/v1` base and use a Vault reference to the **bridge
+token** in **Api Key**. Do not put the real provider key in z8run. The worker
+runs at most one request at a time, has a bounded request and response size,
+and times out after 25 seconds by default. Set the LLM/webhook timeouts
+accordingly. Prompts go to the selected model provider when that workflow runs.
+
+On Linux, a local smoke test uses a synthetic CLI with no account or external
+requests:
+
+```sh
+cargo build --locked -p z8run-cli
+rustc --edition 2024 scripts/fixtures/model-cli-test-double.rs -o ./target/model-cli-test-double
+node scripts/smoke-model-cli.mjs ./target/debug/z8run ./target/model-cli-test-double
+```
+
 ## Roadmap
 
 - [x] Core engine with DAG validation and topological scheduling

@@ -25,6 +25,7 @@ import { NodeTestPanel } from "./NodeTestPanel";
 
 const VI_FIELD_LABELS: Record<string, string> = {
   maxItems: "Số phần tử tối đa",
+  dedupeField: "Trường dùng để so trùng",
   keep: "Giữ phần tử",
   action: "Thao tác",
   url: "URL",
@@ -2817,6 +2818,14 @@ export function ConfigPanel() {
 
         {cliWorker && (
           <p className="text-[11px] text-slate-400">{text.worker}</p>
+        )}
+
+        {nodeType === "remove-duplicates" && (
+          <p className="text-[11px] text-slate-400">
+            {locale === "vi"
+              ? "Để trống để so toàn bộ mục. Nếu nhập tên trường, mọi mục phải có trường cấp cao nhất đó. Node chỉ xử lý mảng đầu vào hiện tại."
+              : "Leave blank to compare complete items. If set, every item must have that top-level field. Only the current input array is checked."}
+          </p>
         )}
 
         {/* Configuration section */}

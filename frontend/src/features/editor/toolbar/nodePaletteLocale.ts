@@ -68,6 +68,10 @@ const viNodes: Record<string, readonly [string, string]> = {
     "Tách mảng thành từng phần tử và giữ các trường đã chọn.",
   ],
   limit: ["Giới hạn phần tử", "Giữ số phần tử đầu hoặc cuối của một mảng."],
+  "remove-duplicates": [
+    "Loại mục trùng lặp",
+    "Giữ lần xuất hiện đầu tiên của mỗi giá trị trong một mảng.",
+  ],
   mapper: [
     "Ánh xạ trường",
     "Chọn, đổi tên hoặc sắp xếp lại các trường dữ liệu.",

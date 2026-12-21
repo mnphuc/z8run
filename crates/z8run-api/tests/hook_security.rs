@@ -798,15 +798,21 @@ async fn check_webhook_error_workflow(app: &Router, state: &AppState, alice: &st
     assert_eq!(source_rows[0].status, "error");
     assert_eq!(received["execution_id"], source_rows[0].id.to_string());
     assert_eq!(received["trace_id"], source_rows[0].trace_id.to_string());
-    assert_eq!(
-        state
-            .executions
-            .get_history(sink_id, 50)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    // Engine node events can arrive before the async recorder inserts the row.
+    // Look for the terminal row, retaining the exactly-once assertion.
+    let sink_rows = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let rows = state.executions.get_history(sink_id, 50).await.unwrap();
+            if rows.iter().any(|row| row.status != "running") {
+                break rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("first handler execution was not recorded");
+    assert_eq!(sink_rows.len(), 1);
+    assert_eq!(sink_rows[0].status, "completed");
 
     let success = create_flow(
         app,

@@ -1,0 +1,46 @@
+name: RC2 PostgreSQL regression
+on:
+  push:
+    branches: [release/windows-v0.2.1-rc.2]
+    paths: [.github/workflows/windows-rc2-postgres-check.yml]
+permissions:
+  contents: read
+jobs:
+
+  postgres:
+    name: PostgreSQL
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: z8run
+          POSTGRES_PASSWORD: z8run
+          POSTGRES_DB: z8run_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U z8run"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Disposable database; the tests wipe it (its name must contain "test").
+      Z8_TEST_POSTGRES_URL: postgres://z8run:z8run@localhost:5432/z8run_test
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Storage tests
+        run: cargo test -p z8run-storage --test postgres
+
+      - name: Webhook and deploy integration tests
+        run: cargo test -p z8run-api --test hook_security

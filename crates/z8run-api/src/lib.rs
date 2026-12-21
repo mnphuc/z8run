@@ -14,6 +14,7 @@ pub mod execution_recorder;
 mod google_connect;
 pub mod hook_limits;
 mod job_worker;
+mod node_preview;
 mod pinned_retry;
 pub mod rate_limit;
 pub mod routes;

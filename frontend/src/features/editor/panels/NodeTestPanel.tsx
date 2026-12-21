@@ -1,3 +1,4 @@
+import { useLocale } from "@/i18n";
 import { findNodeDefinition } from "@/stores/pluginStore";
 import {
   AlertTriangle,
@@ -643,6 +644,7 @@ interface NodeTestPanelProps {
 }
 
 export function NodeTestPanel({ nodeType, config }: NodeTestPanelProps) {
+  const vi = useLocale() === "vi";
   const sampleInput = useMemo(
     () => generateSampleInput(nodeType, config),
     [nodeType, config],
@@ -704,7 +706,7 @@ export function NodeTestPanel({ nodeType, config }: NodeTestPanelProps) {
       >
         <Play size={12} className="text-emerald-400" />
         <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider flex-1">
-          Test / Mock
+          {vi ? "Mô phỏng (không chạy thật)" : "Simulation (not a real run)"}
         </span>
         {hasEvaluator && <Sparkles size={10} className="text-amber-400" />}
         {expanded ? (
@@ -716,6 +718,11 @@ export function NodeTestPanel({ nodeType, config }: NodeTestPanelProps) {
 
       {expanded && (
         <div className="p-3 space-y-3 border-t border-slate-700/50">
+          <p className="text-xs text-slate-400">
+            {vi
+              ? "Kết quả minh họa được tạo ngay trên trình duyệt; không gọi API hoặc kiểm tra thông tin đăng nhập."
+              : "Illustrative output is generated in the browser; it does not call the API or check credentials."}
+          </p>
           {/* Input editor */}
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -768,7 +775,7 @@ export function NodeTestPanel({ nodeType, config }: NodeTestPanelProps) {
               rounded-md transition-colors"
           >
             <Play size={12} />
-            Run Test
+            {vi ? "Mô phỏng node" : "Simulate node"}
           </button>
 
           {/* Output */}

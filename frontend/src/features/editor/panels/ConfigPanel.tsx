@@ -24,6 +24,10 @@ import {
 import { useState } from "react";
 import { NodeDataPane } from "./NodeDataPane";
 import { NodeTestPanel } from "./NodeTestPanel";
+import {
+  SingleNodePreview,
+  supportsSingleNodePreview,
+} from "./SingleNodePreview";
 
 const VI_FIELD_LABELS: Record<string, string> = {
   maxItems: "Số phần tử tối đa",
@@ -2658,7 +2662,7 @@ function SwitchRulesEditor({
   );
 }
 
-type InspectorView = "input" | "parameters" | "output";
+type InspectorView = "input" | "parameters" | "output" | "test";
 
 export function ConfigPanel() {
   const locale = useLocale();
@@ -2672,7 +2676,7 @@ export function ConfigPanel() {
     nodeId: string;
     view: InspectorView;
   }>();
-  const view =
+  const selectedView =
     selection &&
     selection.flowId === flowId &&
     selection.nodeId === selectedNodeId
@@ -2689,6 +2693,9 @@ export function ConfigPanel() {
   const data = node.data as unknown as Z8NodeData;
   const color = CATEGORY_COLORS[data.category] ?? "#6366f1";
   const nodeType = String(data.nodeType ?? data.type ?? "unknown");
+  const canTest = flowId !== null && supportsSingleNodePreview(nodeType);
+  const view =
+    selectedView === "test" && !canTest ? "parameters" : selectedView;
   let config = data.config ?? {};
   if (nodeType === "google-sheets" || nodeType === "google-calendar") {
     config = { connectionId: "", ...config };
@@ -2770,7 +2777,9 @@ export function ConfigPanel() {
         </div>
       </div>
 
-      <fieldset className="mx-3 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-slate-950 p-1">
+      <fieldset
+        className={`mx-3 mt-3 grid shrink-0 gap-1 rounded-lg bg-slate-950 p-1 ${canTest ? "grid-cols-4" : "grid-cols-3"}`}
+      >
         <legend className="sr-only">
           {locale === "vi" ? "Xem node" : "Node inspector"}
         </legend>
@@ -2779,27 +2788,44 @@ export function ConfigPanel() {
             ["input", locale === "vi" ? "Đầu vào" : "Input"],
             ["parameters", locale === "vi" ? "Cấu hình" : "Parameters"],
             ["output", locale === "vi" ? "Đầu ra" : "Output"],
+            ["test", locale === "vi" ? "Thử node" : "Test node"],
           ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={view === key}
-            onClick={() =>
-              setSelection({ flowId, nodeId: selectedNodeId, view: key })
-            }
-            className={`min-h-9 rounded-md px-1 text-xs focus-visible:outline focus-visible:outline-z8-400 ${
-              view === key
-                ? "bg-slate-700 font-semibold text-white"
-                : "text-slate-400 hover:bg-slate-800"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+        )
+          .filter(([key]) => key !== "test" || canTest)
+          .map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={view === key}
+              onClick={() =>
+                setSelection({ flowId, nodeId: selectedNodeId, view: key })
+              }
+              className={`min-h-9 rounded-md px-1 text-xs focus-visible:outline focus-visible:outline-z8-400 ${
+                view === key
+                  ? "bg-slate-700 font-semibold text-white"
+                  : "text-slate-400 hover:bg-slate-800"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
       </fieldset>
 
-      {view !== "parameters" && (
+      {canTest && flowId && (
+        <div
+          hidden={view !== "test"}
+          className="min-h-0 flex-1 overflow-y-auto p-3"
+        >
+          <SingleNodePreview
+            key={`${flowId}:${selectedNodeId}`}
+            flowId={flowId}
+            nodeType={nodeType}
+            config={config}
+          />
+        </div>
+      )}
+
+      {(view === "input" || view === "output") && (
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           <NodeDataPane flowId={flowId} canvasId={selectedNodeId} mode={view} />
         </div>
@@ -3060,12 +3086,13 @@ export function ConfigPanel() {
           </div>
         )}
 
-        {/* Test / Mock panel */}
-        <NodeTestPanel
-          key={selectedNodeId}
-          nodeType={nodeType}
-          config={config}
-        />
+        {!canTest && (
+          <NodeTestPanel
+            key={selectedNodeId}
+            nodeType={nodeType}
+            config={config}
+          />
+        )}
 
         {/* Ports section */}
         {(inputs.length > 0 || outputs.length > 0) && (

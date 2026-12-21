@@ -89,3 +89,16 @@ rỗng. Chưa có trên 2 cổng, các chế độ Combine/SQL/Choose Branch, t�
 nhập Merge từ n8n hoặc đối chiếu trực tiếp với runtime n8n. Không dùng hai
 webhook độc lập để cấp riêng cho hai cổng: mỗi lần webhook gọi là một lượt
 chạy riêng.
+
+## Thử riêng node trong editor
+
+Mở một node JSON, Mapper, Limit, Split Out hoặc Remove Duplicates. Vào
+**Thử node**, nhập dữ liệu JSON rồi bấm **Chạy riêng node này**. Kết quả là
+phản hồi của chính bộ chạy Rust, dùng cấu hình đang chỉnh, kể cả chưa lưu.
+Nếu node phát lỗi qua cổng riêng, phần xem thử hiển thị cổng đó.
+
+Bản này không chạy các bước trước/sau, không lưu hoặc xuất bản, không tạo
+lịch sử thực thi, không tra Vault và không gọi dịch vụ ngoài. Chỉ có các node
+xử lý dữ liệu được nêu; HTTP/API, AI, database, plugin và node nhiều đầu
+vào chưa được bật. Mô phỏng còn lại trong editor ghi rõ không chạy thật.
+Đầu vào do người dùng dán, không lấy lịch sử hay tự ghim dữ liệu.

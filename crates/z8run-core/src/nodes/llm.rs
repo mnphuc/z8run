@@ -75,7 +75,9 @@ impl NodeExecutor for LlmNode {
         let flow_id = msg.trace_id;
         let node_id = msg.source_node;
 
-        let result = if self.stream.unwrap_or(self.event_tx.is_some()) {
+        let result = if is_cli_provider(&self.provider) {
+            self.call_cli(client, &prompt, timeout).await
+        } else if self.stream.unwrap_or(self.event_tx.is_some()) {
             match self.provider.as_str() {
                 "anthropic" => {
                     self.stream_anthropic(
@@ -153,10 +155,16 @@ impl NodeExecutor for LlmNode {
             "vision" => vision: bool,
         );
         self.stream = config.get("stream").and_then(Value::as_bool);
+        if is_cli_provider(&self.provider) {
+            self.model.clone_from(&self.provider);
+        }
         Ok(())
     }
 
     async fn validate(&self) -> Z8Result<()> {
+        if is_cli_provider(&self.provider) {
+            self.cli_url().map_err(crate::error::Z8Error::Internal)?;
+        }
         if self.provider != "ollama" && self.api_key.is_empty() {
             return Err(crate::error::Z8Error::Internal(
                 "LLM node requires an API key (except for Ollama)".to_string(),
@@ -174,7 +182,67 @@ impl NodeExecutor for LlmNode {
     }
 }
 
+fn is_cli_provider(provider: &str) -> bool {
+    matches!(provider, "codex-cli" | "claude-cli")
+}
+
 impl LlmNode {
+    fn cli_url(&self) -> Result<String, String> {
+        if self.vision || self.stream == Some(true) {
+            return Err("CLI providers accept text only and do not stream".into());
+        }
+        if self.api_key.trim().is_empty() {
+            return Err("CLI provider requires a worker bridge token".into());
+        }
+        let url = reqwest::Url::parse(&self.base_url)
+            .map_err(|_| "CLI provider requires an explicit worker base URL")?;
+        let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"));
+        if !(url.scheme() == "https" || url.scheme() == "http" && loopback) {
+            return Err("CLI provider requires HTTPS or local loopback HTTP".into());
+        }
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.host_str().is_none()
+        {
+            return Err("Invalid CLI worker base URL".into());
+        }
+        Ok(resolve_api_url(url.as_str(), "", "/chat/completions"))
+    }
+
+    async fn call_cli(
+        &self,
+        client: &crate::egress::EgressClient,
+        prompt: &str,
+        timeout: std::time::Duration,
+    ) -> Result<String, String> {
+        let url = self.cli_url()?;
+        let mut messages = Vec::new();
+        if !self.system_prompt.is_empty() {
+            messages.push(serde_json::json!({"role": "system", "content": self.system_prompt}));
+        }
+        messages.push(serde_json::json!({"role": "user", "content": prompt}));
+        let response = client
+            .post(&url)
+            .map_err(|_| "CLI worker URL rejected by outbound policy")?
+            .timeout(timeout)
+            .bearer_auth(&self.api_key)
+            .json(
+                &serde_json::json!({"model": self.provider, "messages": messages, "stream": false}),
+            )
+            .send()
+            .await
+            .map_err(|_| "CLI worker request failed")?;
+        let response = read_json(client, response, "CLI worker").await?;
+        require_text(
+            response["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
     async fn call_openai(
         &self,
         client: &crate::egress::EgressClient,

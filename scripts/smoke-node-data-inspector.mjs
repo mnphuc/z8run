@@ -76,10 +76,21 @@ try {
   assert.equal(await page.getByText("synthetic-test-marker",{exact:false}).count(),0);
   await page.getByRole("button",{name:"Đầu ra",exact:true}).click();
   await page.locator("pre").filter({hasText:'"code": "A101"'}).waitFor();
+  await page.getByRole("button",{name:"Bảng",exact:true}).click();
+  const table=page.getByRole("table",{name:"Bảng dữ liệu mẫu"});
+  await table.getByRole("columnheader",{name:"code",exact:true}).waitFor();
+  await table.getByRole("cell",{name:'"A101"',exact:true}).waitFor();
+  await page.getByRole("button",{name:"Đầu vào",exact:true}).click();
+  await table.getByRole("cell",{name:'"[REDACTED]"',exact:true}).waitFor();
+  assert.equal(await page.getByText("synthetic-test-marker",{exact:false}).count(),0);
+  await page.getByRole("button",{name:"Đầu ra",exact:true}).click();
   await page.setViewportSize({ width:390, height:844 });
   assert.equal(await page.getByRole("button",{name:"Đầu ra",exact:true}).isVisible(),true);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await page.getByRole("button",{name:"English",exact:true}).click();
+  await page.getByRole("button",{name:"Table",exact:true}).waitFor();
+  await page.getByRole("button",{name:"JSON",exact:true}).click();
+  await page.locator("pre").filter({hasText:'"code": "A101"'}).waitFor();
   await page.getByRole("button",{name:"Parameters",exact:true}).click();
   await page.getByLabel("Node name",{exact:true}).waitFor();
   await page.goto(z8+"/flow/"+other);
@@ -87,7 +98,7 @@ try {
   await page.getByRole("button",{name:"Output",exact:true}).click();
   await page.getByText("No samples for this node yet.",{exact:false}).waitFor();
   assert.equal(await page.getByText('"code": "A101"',{exact:false}).count(),0);
-  console.log("Chromium: real Run to per-node input/output, verified redaction, responsive 390px, bilingual tabs and no cross-flow samples.");
+  console.log("Chromium: real Run to per-node JSON and Table inputs/outputs, verified redaction, responsive 390px, bilingual tabs and no cross-flow samples.");
 } finally {
   if(browser) await browser.close();
   for(const {child} of children) if(child.exitCode===null&&child.signalCode===null) child.kill();

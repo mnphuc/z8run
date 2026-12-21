@@ -63,6 +63,7 @@ const viNodes: Record<string, readonly [string, string]> = {
     "Đếm, cộng, lấy trung bình, tìm min/max hoặc nhóm dữ liệu.",
   ],
   batch: ["Chia lô", "Chia mảng thành nhiều lô để xử lý."],
+  limit: ["Giới hạn phần tử", "Giữ số phần tử đầu hoặc cuối của một mảng."],
   mapper: [
     "Ánh xạ trường",
     "Chọn, đổi tên hoặc sắp xếp lại các trường dữ liệu.",

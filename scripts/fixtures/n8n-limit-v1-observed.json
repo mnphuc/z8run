@@ -1,0 +1,293 @@
+{
+  "reference": "n8n@3.5.8 Limit v1",
+  "cases": [
+    {
+      "config": {},
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "A",
+          "rank": 0
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 2,
+        "keep": "first"
+      },
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 2,
+        "keep": "last"
+      },
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 4,
+        "keep": "last"
+      },
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 7,
+        "keep": "first"
+      },
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 7,
+        "keep": "last"
+      },
+      "input": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ],
+      "output": [
+        {
+          "id": "A",
+          "rank": 0
+        },
+        {
+          "id": "B",
+          "enabled": false
+        },
+        {
+          "id": "C",
+          "memo": null
+        },
+        {
+          "id": "D",
+          "memo": "Tiếng Việt",
+          "nested": [
+            1,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "config": {
+        "maxItems": 2,
+        "keep": "last"
+      },
+      "input": [],
+      "output": []
+    },
+    {
+      "config": {
+        "maxItems": 2,
+        "keep": "first"
+      },
+      "input": [
+        0,
+        false,
+        null,
+        "",
+        [
+          "x"
+        ]
+      ],
+      "output": [
+        0,
+        false
+      ]
+    }
+  ]
+}

@@ -28,6 +28,7 @@ pub mod human_handoff;
 pub mod if_else;
 pub mod image_gen;
 pub mod json_transform;
+pub mod limit;
 pub mod llm;
 pub mod loop_node;
 pub mod mapper;
@@ -214,6 +215,9 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
         .await;
     engine
         .register_node_type(Arc::new(batch::BatchNodeFactory) as Arc<dyn NodeExecutorFactory>)
+        .await;
+    engine
+        .register_node_type(Arc::new(limit::LimitNodeFactory) as Arc<dyn NodeExecutorFactory>)
         .await;
 
     // Security nodes

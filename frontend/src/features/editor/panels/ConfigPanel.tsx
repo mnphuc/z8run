@@ -24,6 +24,8 @@ import {
 import { NodeTestPanel } from "./NodeTestPanel";
 
 const VI_FIELD_LABELS: Record<string, string> = {
+  maxItems: "Số phần tử tối đa",
+  keep: "Giữ phần tử",
   action: "Thao tác",
   url: "URL",
   method: "Phương thức",
@@ -302,6 +304,39 @@ function SmartConfigField({
   onBatchConfigChange?: (updates: Record<string, unknown>) => void;
   nodeLabel?: string;
 }) {
+  const vi = useLocale() === "vi";
+  if (nodeType === "limit" && fieldKey === "keep") {
+    return (
+      <select
+        id="config-keep"
+        name={fieldKey}
+        value={String(value ?? "first")}
+        onChange={(e) => onChange(e.target.value)}
+        className={selectClass}
+      >
+        <option value="first">{vi ? "Các phần tử đầu" : "First items"}</option>
+        <option value="last">{vi ? "Các phần tử cuối" : "Last items"}</option>
+      </select>
+    );
+  }
+  if (nodeType === "limit" && fieldKey === "maxItems") {
+    return (
+      <input
+        id="config-maxItems"
+        name={fieldKey}
+        type="number"
+        value={String(value ?? "")}
+        onChange={(e) =>
+          onChange(e.target.value === "" ? "" : e.target.valueAsNumber)
+        }
+        min={1}
+        max={4294967295}
+        step={1}
+        className={inputClass}
+      />
+    );
+  }
+
   // ── Registry-driven rendering (handles ~60% of simple fields) ──
   // Skip fields that need complex custom logic
   const COMPLEX_FIELDS = new Set([
@@ -2396,6 +2431,7 @@ function hasSmartField(key: string, nodeType: string): boolean {
     (nodeType === "aggregator" &&
       ["operation", "field", "groupBy"].includes(key)) ||
     (nodeType === "batch" && ["size", "field"].includes(key)) ||
+    (nodeType === "limit" && ["maxItems", "keep"].includes(key)) ||
     key === "unit" ||
     (nodeType === "database" &&
       [
@@ -2844,7 +2880,13 @@ export function ConfigPanel() {
                 return (
                   <div key={key}>
                     <label
-                      htmlFor={usesNativeInput ? `config-${key}` : undefined}
+                      htmlFor={
+                        usesNativeInput ||
+                        (nodeType === "limit" &&
+                          ["maxItems", "keep"].includes(key))
+                          ? `config-${key}`
+                          : undefined
+                      }
                       className="text-[10px] font-medium text-slate-400 block mb-1"
                     >
                       {locale === "vi" && Object.hasOwn(VI_FIELD_LABELS, key)

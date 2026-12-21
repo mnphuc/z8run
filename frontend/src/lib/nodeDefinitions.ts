@@ -486,6 +486,20 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
   },
 
   {
+    type: "limit",
+    label: "Limit",
+    category: "data",
+    icon: "Layers",
+    description: "Keep the first or last items in a JSON array",
+    inputs: [{ id: "input", name: "Input", type: "array" }],
+    outputs: [
+      { id: "output", name: "Output", type: "array" },
+      { id: "error", name: "Error", type: "any" },
+    ],
+    defaultConfig: { maxItems: 1, keep: "first" },
+  },
+
+  {
     type: "mapper",
     label: "Mapper",
     category: "process",

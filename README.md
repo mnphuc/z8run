@@ -582,6 +582,23 @@ z8run ships with 39 built-in nodes (the authoritative list is the `register_node
 | **AI** | LLM, Embeddings, Classifier, Prompt Template, Text Splitter, Vector Store, Structured Output, Summarizer, AI Agent, Image Gen, STT, TTS |
 | **Integration** | Twilio (SMS/Call/Lookup), WhatsApp, CRM (HubSpot/Salesforce), Conversation Memory, Human Handoff |
 
+### Test a saved HTTP Request
+
+In the editor, **Test / Mock** still simulates data. For a real connectivity
+check, save an HTTP Request node, open its test panel, then choose **Review real request** and confirm. The owner sees the upstream HTTP status and latency without starting
+or publishing the workflow.
+
+This check is off by default. Set `Z8_HTTP_NODE_TEST_URLS` on the server to a
+comma-separated list of exact public HTTPS URLs the operator is authorized to
+test (for example, `https://api.example.com/health`). Restart the server after
+editing it. Only GET and HEAD, a literal URL at the usual HTTPS port, and a
+credential-free saved node are supported. Select endpoints that intentionally
+have no side effects. The tester sends no custom headers, cookies, Vault
+secrets, request body or pagination; never follows redirects; and does not show
+or store upstream headers or body. Private destinations are not enabled by
+workflow egress exceptions. A successful check does not guarantee that later
+authenticated or paginated execution succeeds.
+
 ### LLM response mode
 
 In the LLM node, **Model response mode** can be Automatic (previous behavior),

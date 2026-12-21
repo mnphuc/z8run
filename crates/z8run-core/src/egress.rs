@@ -298,15 +298,20 @@ pub struct EgressClient {
 
 impl EgressClient {
     pub fn new(policy: EgressPolicy) -> Self {
-        Self::with_redirects(policy, true)
+        Self::build(policy, true, true)
     }
 
     pub fn without_redirects(policy: EgressPolicy) -> Self {
-        Self::with_redirects(policy, false)
+        Self::build(policy, false, true)
+    }
+
+    /// A one-shot connectivity check must not follow redirects or retry.
+    pub fn single_request(policy: EgressPolicy) -> Self {
+        Self::build(policy, false, false)
     }
 
     #[allow(clippy::disallowed_methods)] // the one sanctioned construction
-    fn with_redirects(policy: EgressPolicy, follow: bool) -> Self {
+    fn build(policy: EgressPolicy, follow: bool, retry: bool) -> Self {
         let policy = Arc::new(policy);
         let redirect_policy = Arc::clone(&policy);
         let mut builder = reqwest::Client::builder()
@@ -326,6 +331,9 @@ impl EgressClient {
                     Err(e) => attempt.error(e),
                 }
             }));
+        if !retry {
+            builder = builder.retry(reqwest::retry::never());
+        }
         if policy.mode == EgressMode::Strict {
             // A proxy would resolve and connect on our behalf, out of reach of
             // the resolver above.

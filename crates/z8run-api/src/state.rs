@@ -25,6 +25,7 @@ pub struct AppState {
     pub(crate) google_connect: Option<Arc<crate::google_connect::GoogleConnect>>,
     pub(crate) draft_model: Option<Arc<dyn crate::draft_model::DraftModel>>,
     pub(crate) draft_slots: tokio::sync::Semaphore,
+    pub(crate) http_preview: Option<crate::http_preview::HttpPreview>,
     job_worker_started: AtomicBool,
     /// Credential vault for storing encrypted secrets.
     pub vault: Arc<dyn CredentialVault>,
@@ -90,6 +91,7 @@ impl AppState {
             draft_slots: tokio::sync::Semaphore::new(
                 crate::draft_model::DraftConcurrency::default().limit(),
             ),
+            http_preview: crate::http_preview::HttpPreview::from_env(),
             job_worker_started: AtomicBool::new(false),
             vault,
             jwt_secret,

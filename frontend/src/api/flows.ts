@@ -15,6 +15,30 @@ export interface SaveFlowRequest {
   viewport: { x: number; y: number; zoom: number };
 }
 
+export interface HttpPreviewResult {
+  status: number;
+  elapsed_ms: number;
+}
+
+function assertHttpPreview(value: unknown): HttpPreviewResult {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("Invalid HTTP check result");
+  }
+  const { status, elapsed_ms } = value as Record<string, unknown>;
+  if (
+    typeof status !== "number" ||
+    !Number.isInteger(status) ||
+    status < 100 ||
+    status > 599 ||
+    typeof elapsed_ms !== "number" ||
+    !Number.isSafeInteger(elapsed_ms) ||
+    elapsed_ms < 0
+  ) {
+    throw new Error("Invalid HTTP check result");
+  }
+  return { status, elapsed_ms };
+}
+
 export const flowsApi = {
   list: () => api.get("flows").json<unknown>().then(assertFlowList),
 
@@ -43,6 +67,25 @@ export const flowsApi = {
       })
       .json<unknown>()
       .then(assertStartResponse),
+
+  previewHttpNode: (
+    id: string,
+    payload: {
+      node_id: string;
+      expected_url: string;
+      expected_method: "GET" | "HEAD";
+      confirm: true;
+    },
+    signal: AbortSignal,
+  ) =>
+    api
+      .post(`flows/${encodeURIComponent(id)}/http-preview`, {
+        json: payload,
+        signal,
+        retry: 0,
+      })
+      .json<unknown>()
+      .then(assertHttpPreview),
 
   stop: (id: string) =>
     api.post(`flows/${id}/stop`).json<{ flow_id: string; status: string }>(),

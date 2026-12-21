@@ -20,6 +20,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { HttpPreviewPanel } from "./HttpPreviewPanel";
 import { NodeTestPanel } from "./NodeTestPanel";
 
 const STATUS_BADGES: Record<
@@ -2869,6 +2870,10 @@ export function ConfigPanel() {
           nodeType={nodeType}
           config={config}
         />
+
+        {nodeType === "http-request" && (
+          <HttpPreviewPanel nodeId={selectedNodeId} config={config} />
+        )}
 
         {/* Ports section */}
         {(inputs.length > 0 || outputs.length > 0) && (

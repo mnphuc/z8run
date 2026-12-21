@@ -12,6 +12,7 @@ mod error_workflow;
 pub mod execution_recorder;
 mod google_connect;
 pub mod hook_limits;
+mod http_preview;
 mod job_worker;
 mod pinned_retry;
 pub mod rate_limit;

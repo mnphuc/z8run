@@ -21,10 +21,13 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useState } from "react";
+import { NodeDataPane } from "./NodeDataPane";
 import { NodeTestPanel } from "./NodeTestPanel";
 
 const VI_FIELD_LABELS: Record<string, string> = {
   maxItems: "Số phần tử tối đa",
+  dedupeField: "Trường dùng để so trùng",
   keep: "Giữ phần tử",
   action: "Thao tác",
   url: "URL",
@@ -2655,12 +2658,26 @@ function SwitchRulesEditor({
   );
 }
 
+type InspectorView = "input" | "parameters" | "output";
+
 export function ConfigPanel() {
   const locale = useLocale();
   const text = configCopy[locale];
   const selectedNodeId = useUIStore((s) => s.selectedNodeId);
   const configPanelOpen = useUIStore((s) => s.configPanelOpen);
   const closeConfigPanel = useUIStore((s) => s.closeConfigPanel);
+  const flowId = useFlowStore((s) => s.flowId);
+  const [selection, setSelection] = useState<{
+    flowId: string | null;
+    nodeId: string;
+    view: InspectorView;
+  }>();
+  const view =
+    selection &&
+    selection.flowId === flowId &&
+    selection.nodeId === selectedNodeId
+      ? selection.view
+      : "parameters";
   const nodes = useFlowStore((s) => s.nodes);
   const updateNodeData = useFlowStore((s) => s.updateNodeData);
 
@@ -2703,7 +2720,7 @@ export function ConfigPanel() {
   };
 
   return (
-    <div className="absolute inset-y-0 right-0 z-30 flex h-full w-[min(340px,100%)] flex-col border-l border-slate-700 bg-slate-900 shadow-xl shadow-black/40 lg:static lg:shrink-0 lg:shadow-none">
+    <div className="absolute inset-y-0 right-0 z-30 flex h-full w-[min(390px,100%)] flex-col border-l border-slate-700 bg-slate-900 shadow-xl shadow-black/40 lg:static lg:shrink-0 lg:shadow-none">
       {/* Header with color accent */}
       <div className="border-b border-slate-700">
         <div className="h-1 w-full" style={{ backgroundColor: color }} />
@@ -2753,8 +2770,46 @@ export function ConfigPanel() {
         </div>
       </div>
 
-      {/* Config form */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+      <fieldset className="mx-3 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-lg bg-slate-950 p-1">
+        <legend className="sr-only">
+          {locale === "vi" ? "Xem node" : "Node inspector"}
+        </legend>
+        {(
+          [
+            ["input", locale === "vi" ? "Đầu vào" : "Input"],
+            ["parameters", locale === "vi" ? "Cấu hình" : "Parameters"],
+            ["output", locale === "vi" ? "Đầu ra" : "Output"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={view === key}
+            onClick={() =>
+              setSelection({ flowId, nodeId: selectedNodeId, view: key })
+            }
+            className={`min-h-9 rounded-md px-1 text-xs focus-visible:outline focus-visible:outline-z8-400 ${
+              view === key
+                ? "bg-slate-700 font-semibold text-white"
+                : "text-slate-400 hover:bg-slate-800"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </fieldset>
+
+      {view !== "parameters" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <NodeDataPane flowId={flowId} canvasId={selectedNodeId} mode={view} />
+        </div>
+      )}
+
+      {/* Keep form controls mounted when switching to a preview. */}
+      <div
+        hidden={view !== "parameters"}
+        className="flex-1 overflow-y-auto p-3 space-y-4"
+      >
         {/* Node Name */}
         <div>
           <label
@@ -2824,6 +2879,14 @@ export function ConfigPanel() {
             {locale === "vi"
               ? "Nối một nhánh vào mỗi cổng. Kết quả của cổng 1 đi trước cổng 2; nhánh không phát dữ liệu sẽ không tạo mục."
               : "Connect one branch to each port. Items from input 1 come before input 2; a connected branch with no data adds no items."}
+          </p>
+        )}
+
+        {nodeType === "remove-duplicates" && (
+          <p className="text-[11px] text-slate-400">
+            {locale === "vi"
+              ? "Để trống để so toàn bộ mục. Nếu nhập tên trường, mọi mục phải có trường cấp cao nhất đó. Node chỉ xử lý mảng đầu vào hiện tại."
+              : "Leave blank to compare complete items. If set, every item must have that top-level field. Only the current input array is checked."}
           </p>
         )}
 

@@ -524,6 +524,17 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
   },
 
   {
+    type: "remove-duplicates",
+    label: "Remove Duplicates",
+    category: "data",
+    icon: "Layers",
+    description: "Keep the first occurrence of each value within one array",
+    inputs: [{ id: "input", name: "Input", type: "array" }],
+    outputs: [{ id: "output", name: "Output", type: "array" }],
+    defaultConfig: { dedupeField: "" },
+  },
+
+  {
     type: "mapper",
     label: "Mapper",
     category: "process",

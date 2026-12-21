@@ -212,11 +212,10 @@ z8run info                             # Show system information
 
 ### Assessing a migration from n8n
 
-Run the local compatibility audit with Node.js 22 or newer:
+Run the local compatibility audit with the Rust CLI (no Node.js or running server):
 
 ```sh
-node scripts/audit-n8n.mjs workflow.json
-node --test scripts/audit-n8n.test.mjs
+z8run audit-n8n workflow.json
 ```
 
 It accepts a workflow export or an array of exports and reports potential z8run
@@ -240,6 +239,9 @@ authentication-header masking are outside the supported subset:
   supports fixed scalar assignments to unique, simple top-level names.
   It replaces the input; expressions, preserved input fields, type coercion,
   custom options, and branches are rejected, not silently dropped.
+- Webhook → Edit Fields 3.5 **JSON** mode with a literal JSON object → **First Incoming Item**.
+  Nested values and JSON types are kept; the Rust converter rejects expressions,
+  preserved input fields, custom options, and templated or reserved keys.
 - A POST webhook → Edit Fields 3.5 **JSON** mode → **First Incoming Item**
   can select up to eight body fields into unique flat keys. Each entry uses
   a fixed lookup and an explicit null fallback, for example
@@ -264,18 +266,18 @@ authentication-header masking are outside the supported subset:
   response formats and custom options remain unsupported.
 
 ```sh
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook.json > example.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-edit-fields.json > edit-fields.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-projection.json > projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-multi-projection.json > multi-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-nested-projection.json > nested-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-direct-projection.json > direct-projection.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-node.json > last-node.z8flow.json
-node scripts/convert-n8n.mjs scripts/fixtures/n8n-webhook-last-projection.json > last-projection.z8flow.json
-node --test scripts/*.test.mjs
-# Optional full smoke test against a built z8run CLI on a disposable loopback server:
-node scripts/smoke-n8n-migration.mjs ./target/debug/z8run
+z8run convert-n8n scripts/fixtures/n8n-webhook.json > example.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-static-json.json > static-json.z8flow.json
+z8run convert-n8n scripts/fixtures/n8n-webhook-nested-projection.json > projection.z8flow.json
+# Optional developer parity checks (Node.js is a test harness only):
+node --test scripts/audit-n8n.test.mjs scripts/convert-n8n.test.mjs
+node scripts/smoke-n8n-migration.mjs ./target/debug/z8run --native
 ```
+
+The Rust converter reads a local export up to 8 MiB and prints only the z8run
+JSON. The read-only audit accepts up to 16 MiB. On Windows use PowerShell 7, or
+use `cmd /c` when redirecting from legacy Windows PowerShell, so the resulting
+file remains UTF-8.
 
 Import the generated document in the z8run flow list and review it before
 starting the flow. The webhook will have a new URL. This converter does not

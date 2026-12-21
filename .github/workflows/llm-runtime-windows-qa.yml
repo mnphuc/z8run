@@ -1,0 +1,31 @@
+name: Windows LLM workflow regression
+on:
+  push:
+    branches: [dot/llm-runtime-windows-qa]
+    paths: [.github/workflows/llm-runtime-windows-qa.yml]
+permissions:
+  contents: read
+jobs:
+  cli:
+    if: github.repository == 'mnphuc/z8run'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6a8c9f01d743424d47ba45623013513ffdf56c80
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Build the exact Rust CLI commit
+        run: cargo build --locked -p z8run-cli
+      - name: Exercise OpenAI and workflow error routing through the CLI
+        run: node scripts/smoke-ai-runtime.mjs target/debug/z8run.exe
+      - name: Exercise Anthropic and Ollama through the CLI
+        run: node scripts/smoke-ai-runtime-providers.mjs target/debug/z8run.exe

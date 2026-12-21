@@ -35,4 +35,6 @@ dotenvy = { workspace = true }
 rand = { workspace = true }
 chrono = { workspace = true }
 sqlx = { workspace = true }
+subtle = "2.6"
+tempfile = "3"
 

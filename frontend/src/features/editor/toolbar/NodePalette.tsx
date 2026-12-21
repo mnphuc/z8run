@@ -1,3 +1,4 @@
+import { agentPortLabel } from "@/features/editor/nodes/agentPorts";
 import { type Locale, useLocale } from "@/i18n";
 import {
   NODE_CATEGORIES,
@@ -6,13 +7,13 @@ import {
   type NodeDefinition,
   createNodeData,
 } from "@/lib/nodeDefinitions";
-import { useFlowStore } from "@/stores/flowStore";
+import { canConnectPorts, useFlowStore } from "@/stores/flowStore";
 import { usePluginStore } from "@/stores/pluginStore";
 import { useUIStore } from "@/stores/uiStore";
 import { CATEGORY_COLORS } from "@/types/flow";
 import { useReactFlow, useStore } from "@xyflow/react";
 import { Plus, Search, X } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   matchesPalette,
   paletteCategory,
@@ -47,11 +48,13 @@ function PaletteNode({
   locale,
   onAdd,
   ready,
+  connect,
 }: {
   def: NodeDefinition;
   locale: Locale;
   onAdd: (def: NodeDefinition) => void;
   ready: boolean;
+  connect: boolean;
 }) {
   const Icon = NODE_ICON_MAP[def.icon];
   const color = CATEGORY_COLORS[def.category];
@@ -68,7 +71,7 @@ function PaletteNode({
   return (
     <button
       type="button"
-      draggable={ready}
+      draggable={ready && !connect}
       onDragStart={onDragStart}
       onClick={() => onAdd(def)}
       aria-label={`${copy[locale].add} ${label}`}
@@ -109,12 +112,45 @@ export function NodePalette() {
   const retryPlugins = usePluginStore((s) => s.load);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const addNode = useFlowStore((s) => s.addNode);
+  const addFollowingNode = useFlowStore((s) => s.addFollowingNode);
+  const nextOrigin = useUIStore((s) => s.nextNodeOrigin);
+  const clearNextNode = useUIStore((s) => s.clearNextNode);
+  const canvasFlow = useFlowStore((s) => s.flowId);
+  const source = useFlowStore((s) =>
+    s.nodes.find((node) => node.id === nextOrigin?.nodeId),
+  );
+  const output = source?.data.outputs?.find(
+    (port) => port.id === nextOrigin?.portId,
+  );
+  const nextPort = nextOrigin?.flowId === canvasFlow ? output : undefined;
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (nextOrigin) searchRef.current?.focus();
+  }, [nextOrigin]);
+
   const realCanvas = useStore((s) => s.domNode);
   const ready = useFlowStore((s) => Boolean(s.flowId) && !s.loadError);
   const reactFlow = useReactFlow();
 
   const onAdd = (def: NodeDefinition) => {
     if (!ready || !realCanvas) return;
+    if (nextOrigin) {
+      if (!nextPort) return;
+      const added = addFollowingNode(nextOrigin, createNodeData(def));
+      if (!added) return;
+      requestAnimationFrame(
+        () =>
+          void reactFlow.fitView({
+            nodes: [{ id: nextOrigin.nodeId }, { id: added }],
+            maxZoom: 1.1,
+            duration: 200,
+          }),
+      );
+      setSearch("");
+      clearNextNode();
+      if (window.matchMedia("(max-width: 767px)").matches) toggleSidebar();
+      return;
+    }
     const rect = realCanvas.getBoundingClientRect();
     const offset = (useFlowStore.getState().nodes.length % 5) * 28;
     const pos = reactFlow.screenToFlowPosition({
@@ -125,9 +161,17 @@ export function NodePalette() {
     if (window.matchMedia("(max-width: 767px)").matches) toggleSidebar();
   };
 
-  const filtered = [...NODE_DEFINITIONS, ...pluginDefinitions].filter((d) =>
-    matchesPalette(d, search, locale),
-  );
+  const filtered = [...NODE_DEFINITIONS, ...pluginDefinitions].filter((d) => {
+    if (!matchesPalette(d, search, locale)) return false;
+    if (!nextOrigin) return true;
+    const input = d.inputs[0];
+    return Boolean(
+      nextPort &&
+        d.inputs.length === 1 &&
+        input &&
+        canConnectPorts(nextPort, input),
+    );
+  });
   const grouped = NODE_CATEGORIES.map((cat) => ({
     ...cat,
     nodes: filtered.filter((d) => d.category === cat.id),
@@ -157,6 +201,30 @@ export function NodePalette() {
             <X size={15} aria-hidden="true" />
           </button>
         </div>
+        {nextPort && source && (
+          <div
+            role="note"
+            className="flex items-start justify-between gap-2 rounded-md border border-z8-400/30 bg-z8-400/10 p-2 text-xs text-slate-200"
+          >
+            <p>
+              {locale === "vi" ? "Nối từ" : "Connect from"}{" "}
+              <strong>
+                {source.data.label} ·{" "}
+                {agentPortLabel(source.data.type, nextPort, locale)}
+              </strong>
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                clearNextNode();
+                setSearch("");
+              }}
+              className="text-z8-200 underline"
+            >
+              {locale === "vi" ? "Huỷ" : "Cancel"}
+            </button>
+          </div>
+        )}
         <div className="relative">
           <Search
             size={14}
@@ -164,6 +232,7 @@ export function NodePalette() {
             className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
           />
           <input
+            ref={searchRef}
             id="node-search"
             name="node-search"
             type="search"
@@ -174,7 +243,13 @@ export function NodePalette() {
             className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-400 focus-visible:outline focus-visible:outline-z8-400"
           />
         </div>
-        <p className="text-[10px] text-slate-400">{t.hint}</p>
+        <p className="text-[10px] text-slate-400">
+          {nextPort
+            ? locale === "vi"
+              ? "Chọn node để thêm và nối dây tự động."
+              : "Choose a node to add and connect it."
+            : t.hint}
+        </p>
       </div>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2">
         {grouped.map((group) => (
@@ -193,6 +268,7 @@ export function NodePalette() {
                 locale={locale}
                 onAdd={onAdd}
                 ready={ready && Boolean(realCanvas)}
+                connect={Boolean(nextOrigin)}
               />
             ))}
           </section>

@@ -1,10 +1,13 @@
+import { useLocale } from "@/i18n";
 import { NODE_ICON_MAP } from "@/lib/nodeDefinitions";
+import { useFlowStore } from "@/stores/flowStore";
 import { useUIStore } from "@/stores/uiStore";
 import type { Z8NodeData } from "@/types/flow";
 import { CATEGORY_COLORS, PORT_COLORS } from "@/types/flow";
 import { Handle, type NodeProps, Position, useReactFlow } from "@xyflow/react";
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { memo, useCallback } from "react";
+import { agentPortLabel } from "./agentPorts";
 
 const STATUS_STYLES: Record<string, string> = {
   idle: "border-slate-600",
@@ -34,6 +37,11 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
     const nodeData = data as unknown as Z8NodeData;
     const openConfigPanel = useUIStore((s) => s.openConfigPanel);
     const { deleteElements } = useReactFlow();
+    const locale = useLocale();
+    const flowId = useFlowStore((s) => s.flowId);
+    const openNextNode = useUIStore((s) => s.openNextNode);
+    const showQuickAdd =
+      (nodeData.type === "ai-agent" || nodeData.type === "llm") && !!flowId;
 
     const icon = nodeData?.icon ?? "Code";
     const category = nodeData?.category ?? "process";
@@ -49,6 +57,7 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
     const inputs = Array.isArray(nodeData?.inputs) ? nodeData.inputs : [];
     const outputs = Array.isArray(nodeData?.outputs) ? nodeData.outputs : [];
     const maxPorts = Math.max(inputs.length, outputs.length);
+    const rowH = showQuickAdd ? 30 : ROW_H;
 
     const handleDelete = useCallback(
       (e: React.MouseEvent) => {
@@ -63,6 +72,7 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
         className={`
           relative bg-slate-800 rounded-lg border-2 min-w-[180px] cursor-pointer
           transition-all duration-150 group/node
+          ${showQuickAdd ? "min-w-[210px]" : ""}
           ${statusStyle}
           ${selected ? "ring-2 ring-z8-500 ring-offset-1 ring-offset-slate-950" : ""}
         `}
@@ -112,7 +122,7 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
               <div
                 key={inp?.id ?? out?.id ?? `port-${i}`}
                 className="flex items-center justify-between px-3 gap-4"
-                style={{ height: ROW_H }}
+                style={{ height: rowH }}
               >
                 <span
                   className="text-[9px] font-mono truncate"
@@ -120,7 +130,7 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
                     color: inp ? getPortColor(inp.id, inp.type) : "transparent",
                   }}
                 >
-                  {inp?.name ?? ""}
+                  {inp ? agentPortLabel(nodeData.type, inp, locale) : ""}
                 </span>
                 <span
                   className="text-[9px] font-mono truncate text-right"
@@ -128,7 +138,7 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
                     color: out ? getPortColor(out.id, out.type) : "transparent",
                   }}
                 >
-                  {out?.name ?? ""}
+                  {out ? agentPortLabel(nodeData.type, out, locale) : ""}
                 </span>
               </div>
             );
@@ -142,9 +152,9 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
             type="target"
             position={Position.Left}
             id={port.id}
-            title={port.name}
+            title={agentPortLabel(nodeData.type, port, locale)}
             style={{
-              top: HEADER_H + TYPE_H + i * ROW_H + ROW_H / 2,
+              top: HEADER_H + TYPE_H + i * rowH + rowH / 2,
               background: getPortColor(port.id, port.type),
               width: 10,
               height: 10,
@@ -153,23 +163,52 @@ function Z8NodeComponent({ id, data, selected }: NodeProps) {
           />
         ))}
 
-        {/* Output handles */}
-        {outputs.map((port, i) => (
-          <Handle
-            key={`out-${port.id}`}
-            type="source"
-            position={Position.Right}
-            id={port.id}
-            title={port.name}
-            style={{
-              top: HEADER_H + TYPE_H + i * ROW_H + ROW_H / 2,
-              background: getPortColor(port.id, port.type),
-              width: 10,
-              height: 10,
-              border: "2px solid #1e293b",
-            }}
-          />
-        ))}
+        {/* The plus opens a port-specific picker; the adjacent handle still
+            works for drawing a line to an existing node. */}
+        {outputs.map((port, i) => {
+          const top = HEADER_H + TYPE_H + i * rowH + rowH / 2;
+          const label = agentPortLabel(nodeData.type, port, locale);
+          return (
+            <div key={port.id}>
+              <Handle
+                type="source"
+                position={Position.Right}
+                id={port.id}
+                title={label}
+                style={{
+                  top,
+                  background: getPortColor(port.id, port.type),
+                  width: showQuickAdd ? 14 : 10,
+                  height: showQuickAdd ? 14 : 10,
+                  border: "2px solid #1e293b",
+                }}
+              />
+              {showQuickAdd && flowId && (
+                <button
+                  type="button"
+                  aria-label={
+                    locale === "vi"
+                      ? `Thêm node sau cổng ${label}`
+                      : `Add node after ${label}`
+                  }
+                  title={
+                    locale === "vi"
+                      ? `Thêm node sau cổng ${label}`
+                      : `Add node after ${label}`
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openNextNode({ flowId, nodeId: id, portId: port.id });
+                  }}
+                  className="nodrag nopan absolute -right-8 flex size-6 -translate-y-1/2 items-center justify-center rounded-md border border-slate-600 bg-slate-900 text-z8-200 hover:border-z8-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-z8-400"
+                  style={{ top }}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </div>
     );
   } catch (err) {

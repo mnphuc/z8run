@@ -33,6 +33,11 @@ function EditorInner() {
   const saveFlow = useFlowStore((s) => s.saveFlow);
   const toggleSidebar = useUIStore((s) => s.toggleSidebar);
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
+  const nextNodeOrigin = useUIStore((s) => s.nextNodeOrigin);
+  const clearNextNode = useUIStore((s) => s.clearNextNode);
+  useEffect(() => {
+    if (nextNodeOrigin && nextNodeOrigin.flowId !== id) clearNextNode();
+  }, [id, nextNodeOrigin, clearNextNode]);
   const reactFlow = useReactFlow();
 
   // Load flow from backend (including saved canvas state). Plugin nodes are
@@ -50,6 +55,29 @@ function EditorInner() {
           const data = node.data;
           const nodeType =
             data.type ?? ((data as Record<string, unknown>).nodeType as string);
+          if (nodeType === "ai-agent") {
+            const def = findNodeDefinition(nodeType);
+            if (def) {
+              const previous = Array.isArray(data.outputs) ? data.outputs : [];
+              const outputs = [
+                ...def.outputs,
+                ...previous.filter(
+                  (port) =>
+                    !def.outputs.some((expected) => expected.id === port.id),
+                ),
+              ];
+              return {
+                ...node,
+                data: {
+                  ...data,
+                  inputs: data.inputs?.length ? data.inputs : def.inputs,
+                  outputs,
+                  category: data.category ?? def.category,
+                  icon: data.icon ?? def.icon,
+                },
+              };
+            }
+          }
           // If inputs/outputs are missing, look them up from the definitions
           if (nodeType && (!data.inputs?.length || !data.outputs?.length)) {
             const def = findNodeDefinition(nodeType);
@@ -140,7 +168,11 @@ function EditorInner() {
         }
       />
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {sidebarOpen && <NodePalette />}
+        {sidebarOpen && (
+          <NodePalette
+            key={nextNodeOrigin ? JSON.stringify(nextNodeOrigin) : "library"}
+          />
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <FlowCanvas />
           <ExecutionLog />

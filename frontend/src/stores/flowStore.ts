@@ -1,5 +1,5 @@
 import { type SaveFlowRequest, flowsApi } from "@/api/flows";
-import type { NodeStatus, Z8NodeData } from "@/types/flow";
+import type { NodeStatus, PortDefinition, Z8NodeData } from "@/types/flow";
 import {
   type Connection,
   type Edge,
@@ -12,6 +12,23 @@ import {
   applyNodeChanges,
 } from "@xyflow/react";
 import { create } from "zustand";
+
+export interface NextNodeOrigin {
+  flowId: string;
+  nodeId: string;
+  portId: string;
+}
+
+export function canConnectPorts(
+  source: PortDefinition,
+  target: PortDefinition,
+) {
+  return (
+    source.type === "any" ||
+    target.type === "any" ||
+    source.type === target.type
+  );
+}
 
 interface FlowState {
   // Current flow metadata
@@ -39,6 +56,7 @@ interface FlowState {
   onEdgesChange: (changes: EdgeChange[]) => void;
   onConnect: (connection: Connection) => void;
   addNode: (type: string, data: Z8NodeData, position: XYPosition) => void;
+  addFollowingNode: (origin: NextNodeOrigin, data: Z8NodeData) => string | null;
   updateNodeData: (id: string, data: Partial<Z8NodeData>) => void;
   setNodeStatus: (id: string, status: NodeStatus) => void;
   resetAllNodeStatus: () => void;
@@ -106,6 +124,50 @@ export const useFlowStore = create<FlowState>((set, get) => ({
       data,
     };
     set({ nodes: [...get().nodes, newNode], dirty: true });
+  },
+
+  addFollowingNode: (origin, data) => {
+    const state = get();
+    if (state.flowId !== origin.flowId || state.loadError) return null;
+    const source = state.nodes.find((n) => n.id === origin.nodeId);
+    const output = source?.data.outputs?.find((p) => p.id === origin.portId);
+    const target = data.inputs[0];
+    if (
+      !source ||
+      !output ||
+      data.inputs.length !== 1 ||
+      !target ||
+      !canConnectPorts(output, target)
+    )
+      return null;
+    const id = `node_${Date.now()}_${++nodeIdCounter}`;
+    const x =
+      source.position.x + Math.max(240, (source.measured?.width ?? 180) + 80);
+    let y = source.position.y;
+    // Avoid placing an automatically connected node on top of another.
+    while (
+      state.nodes.some(
+        (n) =>
+          Math.abs(n.position.x - x) < 210 && Math.abs(n.position.y - y) < 135,
+      )
+    ) {
+      y += 160;
+    }
+    set({
+      nodes: [...state.nodes, { id, type: "z8node", position: { x, y }, data }],
+      edges: addEdge(
+        {
+          source: source.id,
+          sourceHandle: output.id,
+          target: id,
+          targetHandle: target.id,
+          animated: true,
+        },
+        state.edges,
+      ),
+      dirty: true,
+    });
+    return id;
   },
 
   setFlowName: (name) => set({ flowName: name, dirty: true }),

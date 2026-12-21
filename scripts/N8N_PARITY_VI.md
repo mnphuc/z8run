@@ -102,3 +102,14 @@ lịch sử thực thi, không tra Vault và không gọi dịch vụ ngoài. Ch
 xử lý dữ liệu được nêu; HTTP/API, AI, database, plugin và node nhiều đầu
 vào chưa được bật. Mô phỏng còn lại trong editor ghi rõ không chạy thật.
 Đầu vào do người dùng dán, không lấy lịch sử hay tự ghim dữ liệu.
+
+## Nối action từ khối AI Agent
+
+Khối AI Agent hiển thị các cổng có thật: **Phản hồi**, **Gọi công cụ** và
+**Lỗi**. Kéo dây sang node đã có hoặc bấm dấu cộng cạnh từng cổng để chọn
+node có một đầu vào tương thích rồi nối tự động. Thao tác chỉ thay đổi bản
+nháp. Cổng gọi công cụ không được coi là phản hồi khi chỉ có một dây ở
+cổng phản hồi. Cổng `output` của bản nhập cũ được giữ làm bí danh phản hồi.
+
+Đây là các nhánh đầu ra, chưa phải cổng gắn model, memory và tool subnode
+giống n8n. Model và khai báo tool hiện vẫn cấu hình trong AI Agent.

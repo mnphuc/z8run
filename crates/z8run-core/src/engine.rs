@@ -358,16 +358,23 @@ enum OutboundMailbox {
 }
 
 impl OutboundMailbox {
-    fn route(&self, edge: &crate::flow::Edge) -> Option<MessageRoute> {
+    fn route(&self, edge: &crate::flow::Edge, source_type: &str) -> Option<MessageRoute> {
         let (sender, strict_port) = match self {
             Self::Single(sender) => (sender, false),
             Self::Merge(senders) => (&senders[merge_append::input_index(&edge.to_port)?], true),
         };
+        let agent = source_type == "ai-agent";
         Some(MessageRoute {
-            from_port: edge.from_port.clone(),
+            // Older imported Agent nodes sometimes declare a generic output.
+            // It may carry a response, but must never receive a tool request.
+            from_port: if agent && edge.from_port == "output" {
+                "response".to_owned()
+            } else {
+                edge.from_port.clone()
+            },
             to_node: edge.to_node,
             sender: sender.clone(),
-            strict_port,
+            strict_port: strict_port || agent,
         })
     }
 }
@@ -812,7 +819,7 @@ impl FlowEngine {
                 let outgoing = flow.outgoing_edges(node_id);
                 let out_channels: Vec<MessageRoute> = outgoing
                     .iter()
-                    .filter_map(|edge| channels.get(&edge.to_node)?.route(edge))
+                    .filter_map(|edge| channels.get(&edge.to_node)?.route(edge, &node_type_str))
                     .collect();
 
                 let registry = self.node_registry.clone();
@@ -1089,6 +1096,44 @@ mod tests {
         )
         .unwrap();
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn agent_tool_call_never_leaks_into_response_only_branch() {
+        use crate::flow::Edge;
+        let flow_id = Uuid::now_v7();
+        let agent = Uuid::now_v7();
+        let sink = Uuid::now_v7();
+        let trace = Uuid::now_v7();
+        let (events, _) = broadcast::channel(8);
+        for response_port in ["response", "output"] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let route = OutboundMailbox::Single(tx)
+                .route(&Edge::new(agent, response_port, sink, "input"), "ai-agent")
+                .unwrap();
+            let tool_call = FlowMessage::new(
+                agent,
+                "tool_call",
+                serde_json::json!({"tool_name":"lookup"}),
+                trace,
+            );
+            dispatch_outputs(&[tool_call], &[route], &events, flow_id, agent).unwrap();
+            assert!(rx.try_recv().is_err());
+        }
+        for (edge_port, message_port) in [
+            ("response", "response"),
+            ("output", "response"),
+            ("tool_call", "tool_call"),
+            ("error", "error"),
+        ] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let route = OutboundMailbox::Single(tx)
+                .route(&Edge::new(agent, edge_port, sink, "input"), "ai-agent")
+                .unwrap();
+            let msg = FlowMessage::new(agent, message_port, serde_json::Value::Null, trace);
+            dispatch_outputs(&[msg], &[route], &events, flow_id, agent).unwrap();
+            assert_eq!(rx.try_recv().unwrap().source_port, message_port);
+        }
     }
 
     /// FUNC-005: once a flow reaches a terminal state it must be removed from

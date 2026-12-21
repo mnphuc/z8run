@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::error::{Z8Error, Z8Result};
 use crate::flow::{Flow, FlowStatus};
 use crate::message::FlowMessage;
+use crate::nodes::merge_append;
 use crate::scheduler::ExecutionPlan;
 
 /// Pre-authorized handler selected by the caller for this one execution.
@@ -348,6 +349,79 @@ fn truncate_redacted(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+type MessageSender = mpsc::Sender<FlowMessage>;
+type MessageReceiver = mpsc::Receiver<FlowMessage>;
+
+enum OutboundMailbox {
+    Single(MessageSender),
+    Merge([MessageSender; 2]),
+}
+
+impl OutboundMailbox {
+    fn route(&self, edge: &crate::flow::Edge) -> Option<MessageRoute> {
+        let (sender, strict_port) = match self {
+            Self::Single(sender) => (sender, false),
+            Self::Merge(senders) => (&senders[merge_append::input_index(&edge.to_port)?], true),
+        };
+        Some(MessageRoute {
+            from_port: edge.from_port.clone(),
+            to_node: edge.to_node,
+            sender: sender.clone(),
+            strict_port,
+        })
+    }
+}
+
+enum InboundMailbox {
+    Single(MessageReceiver),
+    Merge {
+        first: Option<MessageReceiver>,
+        second: MessageReceiver,
+    },
+}
+
+impl InboundMailbox {
+    fn new(capacity: usize, merge: bool) -> (OutboundMailbox, Self) {
+        let (sender, receiver) = mpsc::channel(capacity);
+        if merge {
+            let (sender_2, receiver_2) = mpsc::channel(capacity);
+            (
+                OutboundMailbox::Merge([sender, sender_2]),
+                Self::Merge {
+                    first: Some(receiver),
+                    second: receiver_2,
+                },
+            )
+        } else {
+            (OutboundMailbox::Single(sender), Self::Single(receiver))
+        }
+    }
+
+    async fn recv(&mut self) -> Option<FlowMessage> {
+        match self {
+            Self::Single(receiver) => receiver.recv().await,
+            Self::Merge { first, second } => {
+                if let Some(receiver) = first.as_mut() {
+                    if let Some(msg) = receiver.recv().await {
+                        return Some(msg);
+                    }
+                    *first = None;
+                }
+                second.recv().await
+            }
+        }
+    }
+}
+
+struct MessageRoute {
+    from_port: String,
+    to_node: Uuid,
+    sender: MessageSender,
+    // A fan-in must never treat an unmatched source port as an input. In
+    // particular, an inactive If branch connected to Merge stays empty.
+    strict_port: bool,
+}
+
 /// Routes a node's output messages to its downstream channels, emitting a
 /// `MessageSent` event per delivery. A message goes to a target when its
 /// `source_port` matches the edge's port, or when the node has a single
@@ -355,7 +429,7 @@ fn truncate_redacted(value: &serde_json::Value) -> serde_json::Value {
 /// require an explicit error edge; an unhandled error fails the execution.
 fn dispatch_outputs(
     messages: &[FlowMessage],
-    out_channels: &[(String, Uuid, mpsc::Sender<FlowMessage>)],
+    out_channels: &[MessageRoute],
     event_tx: &broadcast::Sender<EngineEvent>,
     flow_id: Uuid,
     node_id: Uuid,
@@ -363,7 +437,7 @@ fn dispatch_outputs(
     // Validate the batch before forwarding anything. Do not expose arbitrary
     // provider error bodies through persisted history or workflow events.
     if messages.iter().any(|msg| msg.source_port == "error")
-        && !out_channels.iter().any(|(port, _, _)| port == "error")
+        && !out_channels.iter().any(|route| route.from_port == "error")
     {
         let message = "Unhandled error output; connect the node's error port".to_string();
         let _ = event_tx.send(EngineEvent::NodeError {
@@ -375,13 +449,15 @@ fn dispatch_outputs(
     }
 
     for msg in messages {
-        for (port, to_node, tx) in out_channels {
-            let legacy_pass_through =
-                out_channels.len() == 1 && msg.source_port != "error" && port != "error";
-            if msg.source_port == *port || legacy_pass_through {
+        for route in out_channels {
+            let legacy_pass_through = !route.strict_port
+                && out_channels.len() == 1
+                && msg.source_port != "error"
+                && route.from_port != "error";
+            if msg.source_port == route.from_port || legacy_pass_through {
                 // This run completes the producing step before scheduling
                 // the receiver. A full buffer cannot drain while we wait.
-                let permit = match tx.try_reserve() {
+                let permit = match route.sender.try_reserve() {
                     Ok(permit) => permit,
                     Err(mpsc::error::TrySendError::Full(())) => {
                         let message = "Downstream buffer capacity exceeded".to_string();
@@ -393,7 +469,7 @@ fn dispatch_outputs(
                         return Err(Z8Error::NodeExecution { node_id, message });
                     }
                     Err(mpsc::error::TrySendError::Closed(())) => {
-                        warn!("Channel closed when sending to node {}", to_node);
+                        warn!("Channel closed when sending to node {}", route.to_node);
                         continue;
                     }
                 };
@@ -401,7 +477,7 @@ fn dispatch_outputs(
                 let _ = event_tx.send(EngineEvent::MessageSent {
                     flow_id,
                     from_node: node_id,
-                    to_node: *to_node,
+                    to_node: route.to_node,
                     message_id: msg.id,
                     payload_preview: Some(truncate_payload(&msg.payload)),
                 });
@@ -670,8 +746,8 @@ impl FlowEngine {
         cancel: &CancelHandle,
     ) -> Z8Result<()> {
         // Communication channels between nodes: node_id -> sender
-        let mut channels: HashMap<Uuid, mpsc::Sender<FlowMessage>> = HashMap::new();
-        let mut receivers: HashMap<Uuid, mpsc::Receiver<FlowMessage>> = HashMap::new();
+        let mut channels = HashMap::new();
+        let mut receivers = HashMap::new();
 
         // Determine which nodes have incoming edges (non-root nodes)
         let nodes_with_incoming: std::collections::HashSet<Uuid> =
@@ -682,7 +758,10 @@ impl FlowEngine {
         // so they'll take the "generate trigger message" path.
         for node in &flow.nodes {
             if node.enabled && nodes_with_incoming.contains(&node.id) {
-                let (tx, rx) = mpsc::channel(flow.config.buffer_size.max(self.default_buffer_size));
+                let (tx, rx) = InboundMailbox::new(
+                    flow.config.buffer_size.max(self.default_buffer_size),
+                    node.node_type.0 == merge_append::NODE_TYPE,
+                );
                 channels.insert(node.id, tx);
                 receivers.insert(node.id, rx);
             }
@@ -722,18 +801,18 @@ impl FlowEngine {
                 let node_type_str = node.node_type.0.clone();
                 let node_config = node.config.clone();
 
-                // Get the receiver for this node
+                // Every enabled predecessor has already finished because
+                // this node is in a later topological stage. Close its inbox
+                // now, not when the first predecessor finishes: a deeper
+                // parallel branch still needs its sender in earlier stages.
+                channels.remove(&node_id);
                 let mut rx = receivers.remove(&node_id);
 
                 // Get the senders for target nodes
                 let outgoing = flow.outgoing_edges(node_id);
-                let out_channels: Vec<(String, Uuid, mpsc::Sender<FlowMessage>)> = outgoing
+                let out_channels: Vec<MessageRoute> = outgoing
                     .iter()
-                    .filter_map(|edge| {
-                        channels
-                            .get(&edge.to_node)
-                            .map(|tx| (edge.from_port.clone(), edge.to_node, tx.clone()))
-                    })
+                    .filter_map(|edge| channels.get(&edge.to_node)?.route(edge))
                     .collect();
 
                 let registry = self.node_registry.clone();
@@ -773,7 +852,10 @@ impl FlowEngine {
                         executor.set_event_emitter(event_tx.clone());
 
                         let mut next = Some(first_msg);
-                        while let Some(msg) = next {
+                        while let Some(mut msg) = next {
+                            if node_type_str == merge_append::NODE_TYPE {
+                                msg.source_node = node_id;
+                            }
                             let outputs = executor.process(msg).await?;
                             if output_preview.is_none() {
                                 output_preview =
@@ -847,20 +929,6 @@ impl FlowEngine {
                         }
                         None => break,
                     }
-                }
-            }
-
-            // Drop the original senders for this step's outgoing targets.
-            // The spawned tasks already cloned what they needed; those clones
-            // are now dropped too (tasks finished). By removing the originals
-            // here, downstream nodes that received NO message will see their
-            // channel close → recv() returns None → they complete gracefully.
-            // This is critical for conditional routing (switch/filter) where
-            // only one branch receives a message.
-            for &node_id in &step.node_ids {
-                let outgoing = flow.outgoing_edges(node_id);
-                for edge in &outgoing {
-                    channels.remove(&edge.to_node);
                 }
             }
         }
@@ -982,7 +1050,12 @@ mod tests {
         ];
         let err = dispatch_outputs(
             &outputs,
-            &[("response".to_string(), sink_id, tx)],
+            &[MessageRoute {
+                from_port: "response".into(),
+                to_node: sink_id,
+                sender: tx,
+                strict_port: false,
+            }],
             &events,
             flow_id,
             node_id,
@@ -1004,7 +1077,12 @@ mod tests {
         let output = FlowMessage::new(node_id, "response", serde_json::Value::Null, Uuid::now_v7());
         dispatch_outputs(
             &[output],
-            &[("error".to_string(), sink_id, tx)],
+            &[MessageRoute {
+                from_port: "error".into(),
+                to_node: sink_id,
+                sender: tx,
+                strict_port: false,
+            }],
             &events,
             flow_id,
             node_id,

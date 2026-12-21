@@ -486,6 +486,20 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
   },
 
   {
+    type: "merge-append",
+    label: "Merge Append",
+    category: "data",
+    icon: "Layers",
+    description:
+      "Wait for two connected branches, then emit the first input followed by the second",
+    inputs: [
+      { id: "input-1", name: "Input 1", type: "any" },
+      { id: "input-2", name: "Input 2", type: "any" },
+    ],
+    outputs: [{ id: "output", name: "Output", type: "any" }],
+    defaultConfig: {},
+  },
+  {
     type: "split-out",
     label: "Split Out",
     category: "data",

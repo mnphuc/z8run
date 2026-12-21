@@ -6,8 +6,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use uuid::Uuid;
 
-use crate::error::Z8Result;
+use crate::error::{Z8Error, Z8Result};
 use crate::flow::Flow;
+use crate::nodes::merge_append;
 
 /// An execution step that can contain multiple nodes in parallel.
 #[derive(Debug, Clone)]
@@ -42,12 +43,59 @@ impl ExecutionPlan {
             .map(|n| n.id)
             .collect();
 
+        let mut merge_inputs = HashMap::new();
+        for node in &flow.nodes {
+            if node.enabled && node.node_type.0 == merge_append::NODE_TYPE {
+                if !merge_append::valid_config(&node.config) {
+                    return Err(Z8Error::InvalidConfig {
+                        node_id: node.id,
+                        reason: merge_append::CONFIG_ERROR.into(),
+                    });
+                }
+                merge_inputs.insert(node.id, [false; 2]);
+            }
+        }
+
         // Calculate in-degree only for enabled nodes
         let mut in_degree: HashMap<Uuid, usize> = enabled_nodes.iter().map(|&id| (id, 0)).collect();
 
         for edge in &flow.edges {
             if enabled_nodes.contains(&edge.from_node) && enabled_nodes.contains(&edge.to_node) {
                 *in_degree.entry(edge.to_node).or_insert(0) += 1;
+                if let Some(inputs) = merge_inputs.get_mut(&edge.to_node) {
+                    let index = merge_append::input_index(&edge.to_port).ok_or_else(|| {
+                        Z8Error::InvalidConfig {
+                            node_id: edge.to_node,
+                            reason: "Merge Append accepts only input-1 and input-2".into(),
+                        }
+                    })?;
+                    if !flow
+                        .find_node(edge.from_node)
+                        .is_some_and(|node| node.find_output(&edge.from_port).is_some())
+                    {
+                        return Err(Z8Error::PortNotFound {
+                            node_id: edge.from_node,
+                            port: edge.from_port.clone(),
+                        });
+                    }
+                    if std::mem::replace(&mut inputs[index], true) {
+                        return Err(Z8Error::InvalidConfig {
+                            node_id: edge.to_node,
+                            reason: "Merge Append requires exactly one enabled edge per input"
+                                .into(),
+                        });
+                    }
+                }
+            }
+        }
+
+        for (node_id, connected) in merge_inputs {
+            if connected != [true, true] {
+                return Err(Z8Error::InvalidConfig {
+                    node_id,
+                    reason: "Merge Append requires both inputs to be connected to enabled nodes"
+                        .into(),
+                });
             }
         }
 

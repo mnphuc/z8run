@@ -72,3 +72,20 @@ lồng, binary, giữ tất cả trường hoặc nhập tự động Split Out.
 là bước riêng: engine hiện đưa các cạnh vào một hàng đợi cho mỗi node, chưa
 chuyển tên cổng đích vào executor. Cần biết từng cổng đã kết thúc và phân biệt
 cổng có kết nối nhưng rỗng với cổng chưa nối trước khi gộp theo thứ tự cổng.
+
+## Merge Append: hai cổng đã kết nối
+
+Bản Rust độc lập chờ hai nhánh hoàn tất, phát từng phần tử của cổng 1 rồi
+cổng 2, kể cả khi nhánh 2 ngắn hơn và xong trước. Một cổng đã nối nhưng
+không phát dữ liệu đóng góp 0 phần tử; mỗi cổng phải có đúng một cạnh từ
+node đang bật. Kiểm tra topology diễn ra trước khi workflow thực thi.
+Cách truy ngược nguồn ở ca thử là giữ mã đơn trong payload, không phải
+liên kết item tổng quát.
+
+`node scripts/smoke-merge-append.mjs ./target/debug/z8run` chạy trên API,
+webhook và luồng sự kiện WebSocket thực của một server thử. Ca dùng hai đơn
+trùng SKU, đảo thứ tự khai báo cạnh, nhánh có độ dài khác nhau và dữ liệu
+rỗng. Chưa có trên 2 cổng, các chế độ Combine/SQL/Choose Branch, tự động
+nhập Merge từ n8n hoặc đối chiếu trực tiếp với runtime n8n. Không dùng hai
+webhook độc lập để cấp riêng cho hai cổng: mỗi lần webhook gọi là một lượt
+chạy riêng.

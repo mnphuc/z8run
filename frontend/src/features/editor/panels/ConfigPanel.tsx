@@ -2819,6 +2819,14 @@ export function ConfigPanel() {
           <p className="text-[11px] text-slate-400">{text.worker}</p>
         )}
 
+        {nodeType === "merge-append" && (
+          <p className="text-[11px] text-slate-400">
+            {locale === "vi"
+              ? "Nối một nhánh vào mỗi cổng. Kết quả của cổng 1 đi trước cổng 2; nhánh không phát dữ liệu sẽ không tạo mục."
+              : "Connect one branch to each port. Items from input 1 come before input 2; a connected branch with no data adds no items."}
+          </p>
+        )}
+
         {/* Configuration section */}
         {Object.keys(config).length > 0 && (
           <div>

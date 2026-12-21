@@ -32,6 +32,7 @@ pub mod limit;
 pub mod llm;
 pub mod loop_node;
 pub mod mapper;
+pub mod merge_append;
 pub mod mqtt;
 pub mod prompt_template;
 pub mod sanitize;
@@ -223,6 +224,10 @@ pub async fn register_builtin_nodes(engine: &FlowEngine) {
 
     engine
         .register_node_type(Arc::new(split_out::SplitOutNodeFactory) as Arc<dyn NodeExecutorFactory>)
+        .await;
+
+    engine
+        .register_node_type(Arc::new(merge_append::MergeAppendNodeFactory))
         .await;
 
     // Security nodes
